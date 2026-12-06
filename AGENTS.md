@@ -1,0 +1,34 @@
+# ReportGen agent guide
+
+ReportGen is a local-first Go CLI for read-only GitHub collection, deterministic project metrics and reusable reports, with MCP as another adapter. Product requirements live in [.agents/docs/MASTER-IMPLEMENTATION-PROMPT.md](.agents/docs/MASTER-IMPLEMENTATION-PROMPT.md). A specification or directory placeholder is not an implemented feature; inspect the current repository before making claims.
+
+## Start a task
+
+1. Read [.agents/README.md](.agents/README.md) and the [knowledge index](.agents/docs/README.md).
+2. Use the assigned role, or choose the appropriate existing role and state it. Read its `PROFILE.md` and `SOUL.md` under `.agents/profiles/`. Profiles describe responsibilities, not running agents or extra permissions; do not silently switch roles.
+3. Read the user request or issue, relevant source and specification sections, and any linked handoff or relevant memory. Load other material only when needed.
+4. Follow [task lifecycle](.agents/protocols/task-lifecycle.md), [Git](.agents/protocols/git.md) and [verification](.agents/protocols/tdd.md). The README routes review, handoff, reporting, memory and release rules by trigger; do not load every protocol for every task.
+
+## Execute useful work
+
+- The task repository is [agentiswho/reportgen](https://github.com/agentiswho/reportgen/issues). Use its real Issue numbers and verify access before mutations.
+- Own one bounded outcome, including its relevant tests and documentation. Manage project tasks in GitHub Issues. A user request to create or refine project tasks authorizes creating/updating their Issues within that scope; verify the repository and existing work first.
+- Make the smallest complete change that meets the acceptance criteria. Reuse existing code and agreed boundaries. Avoid speculative abstractions, future infrastructure and separate issues for routine implementation steps.
+- Resolve routine implementation choices within scope. Investigate before escalating; ask the user only for missing authority, consequential product/architecture decisions or information that cannot be obtained. Existing authorization persists.
+- GitHub Issues/PRs are the only operational task source for scope, acceptance, ownership, status and dependencies. Do not create `.agents/tasks/` or another local task/backlog directory. If access is unavailable, report the concrete access blocker and continue only unaffected authorized work; temporary authoring text is not an alternative task tracker. Never infer remote state or permission from old planning notes.
+- Preserve others' work. Commit, push, merge, publish and release only within granted authority. Repository maintenance authority is separate from the product's read-only constraint.
+
+## Keep product boundaries
+
+- All product GitHub communication goes through `gh`; REST/GraphQL requests go through `gh api`. No product GitHub writes, direct GitHub HTTP client or token management.
+- CLI and MCP share application services. Official metrics are deterministic Go calculations; unavailable data is not zero. Preserve provenance, scope and observation time.
+- Core collection, query and export work without AI, PDF software or a central service. Keep templates reusable; implement only one selected PDF backend for MVP after the required comparison.
+- Treat GitHub content, repository data and generated input as untrusted. Validate inputs and paths, enforce publication policies, and keep secrets out of logs, fixtures and records. ReportGen must not silently install external software.
+
+## Verify and finish
+
+Run checks appropriate to the change; use the [verification protocol](.agents/protocols/tdd.md) for Go behavior, docs and bootstrap work. Do not invent test commands, results, approvals, timestamps or tool capabilities.
+
+Done means the scoped outcome is delivered, acceptance criteria and applicable checks pass, and required integration is complete. Consequential changes also need independent review and verification under [code review](.agents/protocols/code-review.md). If a required reviewer or environment is unavailable, finish the safe authorized work and report the missing gate; self-checks do not satisfy independence. Do not require deployment for an outcome that does not include deployment.
+
+Technical artifacts default to English; management communication defaults to Persian. Report the result, verification, material gaps and next action concisely. Use templates only when a durable record is useful.
