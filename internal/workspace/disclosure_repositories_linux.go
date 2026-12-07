@@ -30,6 +30,8 @@ func QueryPolicyRepositories(ctx context.Context, opts Options, run string, limi
 				return PolicyRepositoryDataset{}, failure("QUERY_INVALID")
 			}
 		}
+		// Run metadata is not granted as a disclosure field in this projection.
+		return PolicyRepositoryDataset{}, failure("POLICY_DENIED")
 	}
 	s, err := openPolicyIssueStore(ctx, opts, false, false, true)
 	if err != nil {
@@ -86,21 +88,17 @@ func QueryPolicyRepositories(ctx context.Context, opts Options, run string, limi
 	if !wanted[disclosure.RepositoryID] || !wanted[disclosure.RepositoryOwner] || !wanted[disclosure.RepositoryName] {
 		return PolicyRepositoryDataset{}, failure("POLICY_DENIED")
 	}
-	out := PolicyRepositoryDataset{SchemaVersion: 1, Dataset: "policy_repositories", WorkspaceID: s.id, RunIDStatus: "available", ObservedAtStatus: "available", SourceProvider: "github", SourceHostStatus: "not_disclosed", Status: "partial", Items: []PolicyRepositoryItem{}}
-	query := `SELECT CASE WHEN length(CAST(r.id AS BLOB))<=32 THEN r.id END, CASE WHEN length(CAST(r.observed_at AS BLOB))<=64 THEN r.observed_at END,
+	out := PolicyRepositoryDataset{SchemaVersion: 1, Dataset: "policy_repositories", WorkspaceID: s.id, SourceProvider: "github", SourceHostStatus: "not_disclosed", Status: "partial", Items: []PolicyRepositoryItem{}}
+	query := `SELECT CASE WHEN length(CAST(r.id AS BLOB))<=32 THEN r.id END,
  CASE WHEN length(CAST(r.host AS BLOB))<=253 THEN r.host END, CASE WHEN length(CAST(r.owner AS BLOB))<=39 THEN r.owner END,
  CASE WHEN length(CAST(r.owner_type AS BLOB))<=12 THEN r.owner_type END, CASE WHEN length(CAST(r.owner_id AS BLOB))<=19 THEN r.owner_id END,
  CASE WHEN length(CAST(o.owner_id AS BLOB))<=19 THEN o.owner_id END
  FROM repository_runs r LEFT JOIN repository_owners o ON o.workspace_id=r.workspace_id WHERE r.workspace_id=?`
 	args := []any{s.id}
-	if run != "" {
-		query += " AND r.id=?"
-		args = append(args, run)
-	}
 	query += " ORDER BY r.rowid DESC LIMIT 1"
-	var runID, observed, host, owner, ownerType, ownerID string
+	var runID, host, owner, ownerType, ownerID string
 	var boundOwner sql.NullString
-	err = tx.QueryRowContext(ctx, query, args...).Scan(&runID, &observed, &host, &owner, &ownerType, &ownerID, &boundOwner)
+	err = tx.QueryRowContext(ctx, query, args...).Scan(&runID, &host, &owner, &ownerType, &ownerID, &boundOwner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return PolicyRepositoryDataset{}, failure("SNAPSHOT_NOT_FOUND")
 	}
@@ -118,13 +116,6 @@ func QueryPolicyRepositories(ctx context.Context, opts Options, run string, limi
 			return PolicyRepositoryDataset{}, failure("DATABASE_ERROR")
 		}
 	}
-	if !validIssueTime(observed) {
-		return PolicyRepositoryDataset{}, failure("DATABASE_ERROR")
-	}
-	valueID := runID
-	out.RunID = &valueID
-	valueTime := observed
-	out.ObservedAt = &valueTime
 	rows, err := tx.QueryContext(ctx, `SELECT CASE WHEN length(CAST(repository_id AS BLOB))<=19 THEN repository_id END,
  CASE WHEN length(CAST(owner AS BLOB))<=39 THEN owner END, CASE WHEN length(CAST(name AS BLOB))<=100 THEN name END,
  CASE WHEN ? AND length(CAST(url AS BLOB))<=2048 THEN url END,

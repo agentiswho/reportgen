@@ -44,6 +44,9 @@ func QueryPolicyIssues(ctx context.Context, opts Options, repo, snapshot string,
 				return PolicyIssueDataset{}, failure("QUERY_INVALID")
 			}
 		}
+		// Raw snapshot identities are derived from fields that policy may deny.
+		// Even a successful lookup would reveal whether such a version exists.
+		return PolicyIssueDataset{}, failure("POLICY_DENIED")
 	}
 	s, err := openPolicyIssueStore(ctx, opts, false, false, true)
 	if err != nil {
@@ -108,17 +111,12 @@ func QueryPolicyIssues(ctx context.Context, opts Options, repo, snapshot string,
 	}
 	out := PolicyIssueDataset{SchemaVersion: 1, Dataset: "policy_issues", WorkspaceID: s.id, SourceProvider: "github", SourceHostStatus: "not_disclosed", Status: "partial", Items: []PolicyIssue{}, Repository: PolicyRepository{VisibilityStatus: "unknown"}}
 	query := `SELECT CASE WHEN length(CAST(sn.id AS BLOB))<=32 THEN sn.id END, CASE WHEN length(CAST(sn.repository_id AS BLOB))<=19 THEN sn.repository_id END,
- CASE WHEN length(CAST(sn.owner AS BLOB))<=39 THEN sn.owner END, CASE WHEN length(CAST(sn.repository_name AS BLOB))<=100 THEN sn.repository_name END,
- CASE WHEN length(CAST(sn.created_at AS BLOB))<=64 THEN sn.created_at END, CASE WHEN length(CAST(o.observed_at AS BLOB))<=64 THEN o.observed_at END
+ CASE WHEN length(CAST(sn.owner AS BLOB))<=39 THEN sn.owner END, CASE WHEN length(CAST(sn.repository_name AS BLOB))<=100 THEN sn.repository_name END
  FROM issue_snapshots sn JOIN issue_observations o ON o.snapshot_id=sn.id WHERE sn.owner=? AND sn.repository_name=?`
 	args := []any{s.scope.Owner, strings.ToLower(repo)}
-	if snapshot != "" {
-		query += " AND sn.id=?"
-		args = append(args, snapshot)
-	}
 	query += " ORDER BY o.sequence DESC LIMIT 1"
-	var repoID, owner, name string
-	err = tx.QueryRowContext(ctx, query, args...).Scan(&out.SnapshotID, &repoID, &owner, &name, &out.ObservedAt, &out.LastObservedAt)
+	var snapshotID, repoID, owner, name string
+	err = tx.QueryRowContext(ctx, query, args...).Scan(&snapshotID, &repoID, &owner, &name)
 	if errors.Is(err, sql.ErrNoRows) {
 		return PolicyIssueDataset{}, failure("SNAPSHOT_NOT_FOUND")
 	}
@@ -128,10 +126,10 @@ func QueryPolicyIssues(ctx context.Context, opts Options, repo, snapshot string,
 	if !validIssueID(repoID) || !strings.EqualFold(owner, s.scope.Owner) || !strings.EqualFold(name, repo) {
 		return PolicyIssueDataset{}, failure("WORKSPACE_SCOPE_MISMATCH")
 	}
-	if len(out.SnapshotID) != 32 || !validIssueTime(out.ObservedAt) || !validIssueTime(out.LastObservedAt) {
+	if len(snapshotID) != 32 {
 		return PolicyIssueDataset{}, failure("DATABASE_ERROR")
 	}
-	for _, c := range out.SnapshotID {
+	for _, c := range snapshotID {
 		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
 			return PolicyIssueDataset{}, failure("DATABASE_ERROR")
 		}
@@ -156,7 +154,7 @@ func QueryPolicyIssues(ctx context.Context, opts Options, repo, snapshot string,
  CASE WHEN ? AND length(CAST(i.body AS BLOB))<=1048576 THEN i.body END,
  CASE WHEN ? AND i.body IS NOT NULL AND length(CAST(i.body AS BLOB))>1048576 THEN 1 ELSE 0 END,
  CASE WHEN length(CAST(e.repository_id AS BLOB))<=19 THEN e.repository_id END,CASE WHEN typeof(e.number)='integer' THEN e.number END
- FROM issue_snapshot_items i LEFT JOIN issue_entities e ON e.id=i.issue_id WHERE i.snapshot_id=? ORDER BY i.number LIMIT ?`, wanted[disclosure.IssueState], wanted[disclosure.IssueCreatedAt], wanted[disclosure.IssueUpdatedAt], wanted[disclosure.IssueTitle], wanted[disclosure.IssueBody], wanted[disclosure.IssueBody], out.SnapshotID, limit+1)
+ FROM issue_snapshot_items i LEFT JOIN issue_entities e ON e.id=i.issue_id WHERE i.snapshot_id=? ORDER BY i.number LIMIT ?`, wanted[disclosure.IssueState], wanted[disclosure.IssueCreatedAt], wanted[disclosure.IssueUpdatedAt], wanted[disclosure.IssueTitle], wanted[disclosure.IssueBody], wanted[disclosure.IssueBody], snapshotID, limit+1)
 	if err != nil {
 		return PolicyIssueDataset{}, sqliteError(err)
 	}
@@ -226,7 +224,7 @@ func QueryPolicyIssues(ctx context.Context, opts Options, repo, snapshot string,
 	}
 	for i, id := range ids {
 		if wanted[disclosure.IssueLabels] {
-			labels, e := tx.QueryContext(ctx, "SELECT CASE WHEN length(CAST(label_id AS BLOB))<=261 THEN label_id END,CASE WHEN length(CAST(name AS BLOB))<=512 THEN name END,CASE WHEN length(CAST(color AS BLOB))<=32 THEN color END FROM issue_snapshot_labels WHERE snapshot_id=? AND issue_id=? ORDER BY label_id", out.SnapshotID, id)
+			labels, e := tx.QueryContext(ctx, "SELECT CASE WHEN length(CAST(label_id AS BLOB))<=261 THEN label_id END,CASE WHEN length(CAST(name AS BLOB))<=512 THEN name END,CASE WHEN length(CAST(color AS BLOB))<=32 THEN color END FROM issue_snapshot_labels WHERE snapshot_id=? AND issue_id=? ORDER BY label_id", snapshotID, id)
 			if e != nil {
 				return PolicyIssueDataset{}, sqliteError(e)
 			}
@@ -256,7 +254,7 @@ func QueryPolicyIssues(ctx context.Context, opts Options, repo, snapshot string,
 			out.Items[i].Labels = &v
 		}
 		if wanted[disclosure.IssueAssignees] {
-			people, e := tx.QueryContext(ctx, "SELECT CASE WHEN length(CAST(assignee_id AS BLOB))<=19 THEN assignee_id END,CASE WHEN length(CAST(login AS BLOB))<=256 THEN login END FROM issue_snapshot_assignees WHERE snapshot_id=? AND issue_id=? ORDER BY assignee_id", out.SnapshotID, id)
+			people, e := tx.QueryContext(ctx, "SELECT CASE WHEN length(CAST(assignee_id AS BLOB))<=19 THEN assignee_id END,CASE WHEN length(CAST(login AS BLOB))<=256 THEN login END FROM issue_snapshot_assignees WHERE snapshot_id=? AND issue_id=? ORDER BY assignee_id", snapshotID, id)
 			if e != nil {
 				return PolicyIssueDataset{}, sqliteError(e)
 			}

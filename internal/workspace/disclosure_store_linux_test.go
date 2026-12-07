@@ -68,12 +68,9 @@ security:
 	if err = os.WriteFile(path, append(base, []byte(policy)...), 0600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := QueryPolicyIssues(ctx, Options{Path: dir}, "app", saved.SnapshotID, 10)
+	out, err := QueryPolicyIssues(ctx, Options{Path: dir}, "app", "", 10)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if out.ObservedAt != firstTime.Format(time.RFC3339Nano) || out.LastObservedAt != lastTime.Format(time.RFC3339Nano) {
-		t.Fatal("snapshot and latest observation times were not preserved")
 	}
 	if len(out.Items) != 1 || out.Items[0].ID == nil || *out.Items[0].ID != "1" || out.Items[0].Title == nil || *out.Items[0].Title != "Example" || out.Items[0].Body != nil || out.Items[0].Assignees != nil || out.Items[0].Labels != nil || out.Repository.ID == nil || out.Repository.Owner == nil || out.Repository.Name == nil || *out.Repository.Name != "app" {
 		t.Fatal("projection did not respect grants")
@@ -100,17 +97,17 @@ security:
 	if err = schema.Validate(value); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = QueryPolicyIssues(ctx, Options{Path: dir}, "other", saved.SnapshotID, 10); Code(err) != "WORKSPACE_SCOPE_MISMATCH" {
+	if _, err = QueryPolicyIssues(ctx, Options{Path: dir}, "other", "", 10); Code(err) != "WORKSPACE_SCOPE_MISMATCH" {
 		t.Fatal("out-of-scope repo accepted")
 	}
-	if _, err = QueryPolicyIssues(ctx, Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "101"}}, "app", saved.SnapshotID, 10); Code(err) != "WORKSPACE_PRINCIPAL_MISMATCH" {
+	if _, err = QueryPolicyIssues(ctx, Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "101"}}, "app", "", 10); Code(err) != "WORKSPACE_PRINCIPAL_MISMATCH" {
 		t.Fatal("wrong principal accepted")
 	}
 	allowBody := strings.Replace(policy, "full: [issue.id, issue.number, issue.title, repository.name, repository.id, repository.owner]", "full: [issue.id, issue.number, issue.title, repository.name, repository.id, repository.owner, issue.body]", 1)
 	if err = os.WriteFile(path, append(base, []byte(allowBody)...), 0600); err != nil {
 		t.Fatal(err)
 	}
-	bodyOutput, err := QueryPolicyIssues(ctx, Options{Path: dir}, "app", saved.SnapshotID, 10)
+	bodyOutput, err := QueryPolicyIssues(ctx, Options{Path: dir}, "app", "", 10)
 	if err != nil || bodyOutput.Items[0].Body == nil || *bodyOutput.Items[0].Body != body {
 		t.Fatal("explicitly allowed retained body lost")
 	}
@@ -118,7 +115,7 @@ security:
 	if err = os.WriteFile(path, append(noBodyBase, []byte(allowBody)...), 0600); err != nil {
 		t.Fatal(err)
 	}
-	bodyOutput, err = QueryPolicyIssues(ctx, Options{Path: dir}, "app", saved.SnapshotID, 10)
+	bodyOutput, err = QueryPolicyIssues(ctx, Options{Path: dir}, "app", "", 10)
 	if err != nil || bodyOutput.Items[0].Body != nil {
 		t.Fatal("collection restriction on body was bypassed")
 	}
@@ -143,7 +140,7 @@ security:
 	if err = os.WriteFile(path, append(base, []byte(denied)...), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if out, err = QueryPolicyIssues(ctx, Options{Path: dir}, "app", saved.SnapshotID, 10); Code(err) != "POLICY_VISIBILITY_UNKNOWN" || len(out.Items) != 0 {
+	if out, err = QueryPolicyIssues(ctx, Options{Path: dir}, "app", "", 10); Code(err) != "POLICY_VISIBILITY_UNKNOWN" || len(out.Items) != 0 {
 		t.Fatal("unknown visibility treated as public")
 	}
 }
@@ -155,7 +152,7 @@ func TestPolicyIssueQueryRejectsMismatchedStoredRepository(t *testing.T) {
 	if _, err := Initialize(ctx, Options{Path: dir, Owner: "example", OwnerType: "organization", Repositories: []string{"app"}}); err != nil {
 		t.Fatal(err)
 	}
-	saved, err := SaveIssues(ctx, Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}, issueSnapshot("label"), time.Now())
+	_, err := SaveIssues(ctx, Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}, issueSnapshot("label"), time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +182,7 @@ func TestPolicyIssueQueryRejectsMismatchedStoredRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out, err := QueryPolicyIssues(ctx, Options{Path: dir}, "app", saved.SnapshotID, 10); Code(err) != "DATABASE_ERROR" || len(out.Items) != 0 {
+	if out, err := QueryPolicyIssues(ctx, Options{Path: dir}, "app", "", 10); Code(err) != "DATABASE_ERROR" || len(out.Items) != 0 {
 		t.Fatal("mismatched issue origin accepted")
 	}
 }
@@ -263,7 +260,6 @@ func TestPolicyIssueQueryDoesNotRecoverJournal(t *testing.T) {
 func TestPolicyIssueQueryRejectsCorruptStoredValues(t *testing.T) {
 	for _, tc := range []struct{ name, statement string }{
 		{"state", `UPDATE issue_snapshot_items SET state='broken'`},
-		{"time", `UPDATE issue_snapshots SET created_at='not-a-time'`},
 		{"title", `UPDATE issue_snapshot_items SET title=''`},
 		{"label", `UPDATE issue_snapshot_labels SET name=''`},
 		{"assignee", `UPDATE issue_snapshot_assignees SET login=''`},
@@ -275,7 +271,7 @@ func TestPolicyIssueQueryRejectsCorruptStoredValues(t *testing.T) {
 			if _, err := Initialize(ctx, Options{Path: dir, Owner: "example", OwnerType: "organization", Repositories: []string{"app"}}); err != nil {
 				t.Fatal(err)
 			}
-			saved, err := SaveIssues(ctx, Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}, issueSnapshot("label"), time.Now())
+			_, err := SaveIssues(ctx, Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}, issueSnapshot("label"), time.Now())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -302,7 +298,7 @@ func TestPolicyIssueQueryRejectsCorruptStoredValues(t *testing.T) {
 			if err = os.WriteFile(path, append(base, []byte(policy)...), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if out, err := QueryPolicyIssues(ctx, Options{Path: dir}, "app", saved.SnapshotID, 10); Code(err) != "DATABASE_ERROR" || len(out.Items) != 0 {
+			if out, err := QueryPolicyIssues(ctx, Options{Path: dir}, "app", "", 10); Code(err) != "DATABASE_ERROR" || len(out.Items) != 0 {
 				t.Fatal("invalid stored data was returned", err)
 			}
 		})
@@ -316,7 +312,7 @@ func TestDeniedIssueFieldsDoNotAffectQueryOrDiagnostics(t *testing.T) {
 	if _, err := Initialize(ctx, Options{Path: dir, Owner: "example", OwnerType: "organization", Repositories: []string{"app"}}); err != nil {
 		t.Fatal(err)
 	}
-	saved, err := SaveIssues(ctx, Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}, issueSnapshot("label"), time.Now())
+	_, err := SaveIssues(ctx, Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}, issueSnapshot("label"), time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -329,7 +325,7 @@ func TestDeniedIssueFieldsDoNotAffectQueryOrDiagnostics(t *testing.T) {
 	if err = os.WriteFile(path, append(base, []byte(policy)...), 0600); err != nil {
 		t.Fatal(err)
 	}
-	before, err := QueryPolicyIssues(ctx, Options{Path: dir}, "app", saved.SnapshotID, 10)
+	before, err := QueryPolicyIssues(ctx, Options{Path: dir}, "app", "", 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -345,9 +341,15 @@ func TestDeniedIssueFieldsDoNotAffectQueryOrDiagnostics(t *testing.T) {
 	if _, err = db.db.ExecContext(ctx, `UPDATE issue_snapshot_items SET title='',state='invalid',created_at='bad',updated_at='bad',body=?`, strings.Repeat("x", (1<<20)+1)); err != nil {
 		t.Fatal(err)
 	}
+	if _, err = db.db.ExecContext(ctx, `UPDATE issue_snapshots SET created_at='invalid'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.db.ExecContext(ctx, `UPDATE issue_observations SET observed_at='invalid'`); err != nil {
+		t.Fatal(err)
+	}
 	db.Close()
 	root.Close()
-	after, err := QueryPolicyIssues(ctx, Options{Path: dir}, "app", saved.SnapshotID, 10)
+	after, err := QueryPolicyIssues(ctx, Options{Path: dir}, "app", "", 10)
 	if err != nil {
 		t.Fatal("denied field affected result", err)
 	}
@@ -385,7 +387,7 @@ func TestPolicyIssueQueryLimitsTotalProjectedBytes(t *testing.T) {
 		row.Number = i
 		snapshot.Issues = append(snapshot.Issues, row)
 	}
-	saved, err := SaveIssues(ctx, Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}, snapshot, time.Now())
+	_, err = SaveIssues(ctx, Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}, snapshot, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -397,10 +399,10 @@ func TestPolicyIssueQueryLimitsTotalProjectedBytes(t *testing.T) {
 	if err = os.WriteFile(path, append(base, []byte(policy)...), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := QueryPolicyIssues(ctx, Options{Path: dir}, "app", saved.SnapshotID, 10); Code(err) != "QUERY_LIMIT" || len(out.Items) != 0 {
+	if out, err := QueryPolicyIssues(ctx, Options{Path: dir}, "app", "", 10); Code(err) != "QUERY_LIMIT" || len(out.Items) != 0 {
 		t.Fatal("oversized projection accepted", err)
 	}
-	out, err := QueryPolicyIssues(ctx, Options{Path: dir}, "app", saved.SnapshotID, 1)
+	out, err := QueryPolicyIssues(ctx, Options{Path: dir}, "app", "", 1)
 	if err != nil || len(out.Items) != 1 || !out.HasMore || out.Items[0].Body == nil {
 		t.Fatal("bounded projection failed", err)
 	}
@@ -427,7 +429,7 @@ func TestPolicyIssueQueryRequiresIdentityAndOrderingGrants(t *testing.T) {
 		if err = os.WriteFile(path, append(base, []byte(policy)...), 0600); err != nil {
 			t.Fatal(err)
 		}
-		for _, snapshot := range []string{saved.SnapshotID, strings.Repeat("0", 32)} {
+		for _, snapshot := range []string{"", saved.SnapshotID, strings.Repeat("0", 32)} {
 			if out, err := QueryPolicyIssues(ctx, Options{Path: dir}, "app", snapshot, 1); Code(err) != "POLICY_DENIED" || len(out.Items) != 0 {
 				t.Fatal("hidden identity or ordering could be probed", err)
 			}
@@ -495,5 +497,58 @@ func TestPolicyQueriesRejectOversizedOrNonIntegerStoredMetadata(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPolicyIssueQueryDoesNotRevealHiddenChangesViaSnapshotMetadata(t *testing.T) {
+	cleanConfigEnvironment(t)
+	ctx := context.Background()
+	dir := privateDir(t)
+	if _, err := Initialize(ctx, Options{Path: dir, Owner: "example", OwnerType: "organization", Repositories: []string{"app"}}); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}
+	source := issueSnapshot("label")
+	first, err := SaveIssues(ctx, opts, source, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "reportgen.yaml")
+	base, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := []byte("\nsecurity:\n  disclosure:\n    audiences:\n      internal:\n        query:\n          allowed: true\n          private_repositories: true\n          fields:\n            full: [issue.id, issue.number, repository.id, repository.name, repository.owner]\n")
+	if err = os.WriteFile(path, append(bytes.Clone(base), policy...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := QueryPolicyIssues(ctx, Options{Path: dir}, "app", "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, base, 0600); err != nil {
+		t.Fatal(err)
+	}
+	source.Issues[0].Title = "A different hidden title"
+	second, err := SaveIssues(ctx, opts, source, time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC))
+	if err != nil || second.SnapshotID == first.SnapshotID {
+		t.Fatal("fixture did not create a distinct raw snapshot", err)
+	}
+	if err = os.WriteFile(path, append(bytes.Clone(base), policy...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	after, err := QueryPolicyIssues(ctx, Options{Path: dir}, "app", "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _ := json.Marshal(before)
+	b, _ := json.Marshal(after)
+	if !bytes.Equal(a, b) {
+		t.Fatal("hidden change affected permitted output")
+	}
+	for _, id := range []string{first.SnapshotID, second.SnapshotID, strings.Repeat("0", 32)} {
+		if result, err := QueryPolicyIssues(ctx, Options{Path: dir}, "app", id, 10); Code(err) != "POLICY_DENIED" || len(result.Items) != 0 {
+			t.Fatal("raw snapshot lookup exposed existence", err)
+		}
 	}
 }

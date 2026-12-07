@@ -29,8 +29,14 @@ func TestCLIUsesPolicyFilteredIssueQuery(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := issues.Snapshot{Repository: issues.Repository{ID: "101", Owner: "example", Name: "app"}, TypeCapability: "unknown", Issues: []issues.Issue{{ID: "1", Number: 10, Title: "Visible", State: "open", TypeStatus: "unknown", CreatedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-02T00:00:00Z", Labels: []issues.Label{}, Assignees: []issues.Assignee{{ID: "30", Login: "CONFIDENTIAL_PERSON_SENTINEL"}}}}}
-	if _, err := workspace.SaveIssues(ctx, workspace.Options{Path: dir, Principal: &workspace.Principal{Host: "github.com", ID: "100"}}, source, time.Now()); err != nil {
+	saved, err := workspace.SaveIssues(ctx, workspace.Options{Path: dir, Principal: &workspace.Principal{Host: "github.com", ID: "100"}}, source, time.Now())
+	if err != nil {
 		t.Fatal(err)
+	}
+	var out, errout bytes.Buffer
+	args := []string{"query", "issues", "--workspace", dir, "--repo", "app", "--snapshot", saved.SnapshotID, "--format", "json"}
+	if code := Execute(ctx, args, &out, &errout); code != 0 {
+		t.Fatal("legacy snapshot query failed", code)
 	}
 	file, err := os.OpenFile(filepath.Join(dir, "reportgen.yaml"), os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
@@ -41,7 +47,13 @@ func TestCLIUsesPolicyFilteredIssueQuery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out, errout bytes.Buffer
+	out.Reset()
+	errout.Reset()
+	if code := Execute(ctx, args, &out, &errout); code == 0 || out.Len() != 0 || !strings.Contains(errout.String(), "POLICY_DENIED") {
+		t.Fatal("raw snapshot selection was not denied", code)
+	}
+	out.Reset()
+	errout.Reset()
 	code := Execute(ctx, []string{"query", "issues", "--workspace", dir, "--repo", "app", "--format", "json"}, &out, &errout)
 	if code != 0 {
 		t.Fatalf("query failed: %d", code)
@@ -66,8 +78,14 @@ func TestCLIUsesPolicyFilteredRepositoryQuery(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := repositories.Snapshot{Host: "github.com", Owner: "example", OwnerType: "organization", OwnerID: "99", Repositories: []repositories.Repository{{ID: "101", Owner: "example", Name: "app-public", URL: "https://github.com/example/app-public", Visibility: "public"}, {ID: "102", Owner: "example", Name: "app-private", URL: "https://github.com/example/app-private", Visibility: "private"}}}
-	if _, err := workspace.SaveRepositories(ctx, workspace.Options{Path: dir, Principal: &workspace.Principal{Host: "github.com", ID: "100"}}, source, time.Now()); err != nil {
+	saved, err := workspace.SaveRepositories(ctx, workspace.Options{Path: dir, Principal: &workspace.Principal{Host: "github.com", ID: "100"}}, source, time.Now())
+	if err != nil {
 		t.Fatal(err)
+	}
+	var out, errout bytes.Buffer
+	args := []string{"query", "repositories", "--workspace", dir, "--run", saved.RunID, "--format", "json"}
+	if code := Execute(ctx, args, &out, &errout); code != 0 {
+		t.Fatal("legacy run query failed", code)
 	}
 	file, err := os.OpenFile(filepath.Join(dir, "reportgen.yaml"), os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
@@ -78,13 +96,19 @@ func TestCLIUsesPolicyFilteredRepositoryQuery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out, errout bytes.Buffer
+	out.Reset()
+	errout.Reset()
+	if code := Execute(ctx, args, &out, &errout); code == 0 || out.Len() != 0 || !strings.Contains(errout.String(), "POLICY_DENIED") {
+		t.Fatal("raw run selection was not denied", code)
+	}
+	out.Reset()
+	errout.Reset()
 	code := Execute(ctx, []string{"query", "repositories", "--workspace", dir, "--limit", "1", "--format", "json"}, &out, &errout)
 	if code != 0 {
 		t.Fatalf("query failed: %d", code)
 	}
 	var data workspace.PolicyRepositoryDataset
-	if json.Unmarshal(out.Bytes(), &data) != nil || len(data.Items) != 1 || data.Items[0].ID == nil || *data.Items[0].ID != "101" || !data.HasMore || data.RunID == nil || data.ObservedAt == nil {
+	if json.Unmarshal(out.Bytes(), &data) != nil || len(data.Items) != 1 || data.Items[0].ID == nil || *data.Items[0].ID != "101" || !data.HasMore {
 		t.Fatal("filtered repository output lost")
 	}
 	if strings.Contains(out.String(), "app-private") {
