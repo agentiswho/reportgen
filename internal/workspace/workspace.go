@@ -536,6 +536,14 @@ func loadConfig(abs string, data []byte) (config.Result, error) {
 	return result, nil
 }
 
+// Explicit disclosure policies require enforcement before data or raw
+// maintenance artifacts can be produced. The current service is not ready.
+func disclosureConfigured(result config.Result) bool {
+	security, _ := result.Config["security"].(map[string]any)
+	_, configured := security["disclosure"]
+	return configured
+}
+
 func initialConfig(opts Options) ([]byte, error) {
 	if opts.Owner == "" || (opts.OwnerType != "user" && opts.OwnerType != "organization") {
 		return nil, failure("CONFIG_INVALID")

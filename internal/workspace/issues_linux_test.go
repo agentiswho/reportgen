@@ -228,3 +228,108 @@ func TestIssueCollectionAcceptsExplicitRenamedRepositoryWithoutDiscovery(t *test
 		t.Fatal("renaming changed historical snapshot")
 	}
 }
+
+func TestConfiguredDisclosureBlocksUnfilteredDataOperations(t *testing.T) {
+	cleanConfigEnvironment(t)
+	ctx := context.Background()
+	dir := privateDir(t)
+	if _, err := Initialize(ctx, Options{Path: dir, Owner: "example", OwnerType: "organization", Repositories: []string{"app"}}); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}
+	saved, err := SaveIssues(ctx, opts, issueSnapshot("label"), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "reportgen.yaml")
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = file.WriteString("\nsecurity:\n  disclosure: {}\n"); err != nil {
+		file.Close()
+		t.Fatal(err)
+	}
+	if err = file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := QueryIssues(ctx, Options{Path: dir}, "app", saved.SnapshotID, 10); Code(err) != "DISCLOSURE_ENFORCEMENT_UNAVAILABLE" || len(got.Items) != 0 {
+		t.Fatal("configured policy was bypassed by issue query")
+	}
+	if got, err := QueryRepositories(ctx, Options{Path: dir}, "", 10); Code(err) != "DISCLOSURE_ENFORCEMENT_UNAVAILABLE" || len(got.Repositories) != 0 {
+		t.Fatal("configured policy was bypassed by repository query")
+	}
+	if _, err = IssueCollectionSettings(ctx, opts, "app"); Code(err) != "DISCLOSURE_ENFORCEMENT_UNAVAILABLE" {
+		t.Fatal("collection could run without policy enforcement")
+	}
+	called := false
+	if err = WithRepositoryPreviewScope(ctx, opts, "100", func() error { called = true; return nil }); Code(err) != "DISCLOSURE_ENFORCEMENT_UNAVAILABLE" || called {
+		t.Fatal("preview bypassed policy")
+	}
+	if _, err = Show(ctx, Options{Path: dir}); err != nil {
+		t.Fatal("redacted workspace metadata unavailable")
+	}
+	if _, err = Backup(ctx, Options{Path: dir}); Code(err) != "DISCLOSURE_ENFORCEMENT_UNAVAILABLE" {
+		t.Fatal("raw backup bypassed policy")
+	}
+	lockPath := filepath.Join(dir, ".reportgen.lock")
+	if err = os.Remove(lockPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	plan := append([]migration(nil), migrations...)
+	plan = append(plan, migration{version: schemaVersion + 1, apply: func(context.Context, *sql.Tx) error { return nil }})
+	if _, err = upgradeWith(ctx, Options{Path: dir}, plan); Code(err) != "DISCLOSURE_ENFORCEMENT_UNAVAILABLE" {
+		t.Fatal("migration backup bypassed policy")
+	}
+	if _, err = os.Stat(lockPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("blocked upgrade created a lock artifact")
+	}
+	if _, err = os.Stat(filepath.Join(dir, ".reportgen", "backups")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("blocked operations produced backup artifacts")
+	}
+	if err = os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := QueryIssues(ctx, Options{Path: dir}, "app", saved.SnapshotID, 10)
+	if err != nil || len(got.Items) != 1 || got.Items[0].Title != "Example" {
+		t.Fatal("blocked operations changed prior data")
+	}
+}
+
+func TestUpgradeRechecksDisclosureAfterInitialRead(t *testing.T) {
+	cleanConfigEnvironment(t)
+	ctx := context.Background()
+	dir := privateDir(t)
+	if _, err := Initialize(ctx, Options{Path: dir, Owner: "example", OwnerType: "organization"}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "reportgen.yaml")
+	plan := append([]migration(nil), migrations...)
+	plan = append(plan, migration{version: schemaVersion + 1, apply: func(context.Context, *sql.Tx) error { return nil }})
+	_, err := upgradeWithHooks(ctx, Options{Path: dir}, plan, nil, func() {
+		file, e := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if _, e = file.WriteString("\nsecurity:\n  disclosure: {}\n"); e != nil {
+			file.Close()
+			t.Fatal(e)
+		}
+		if e = file.Close(); e != nil {
+			t.Fatal(e)
+		}
+	})
+	if Code(err) != "DISCLOSURE_ENFORCEMENT_UNAVAILABLE" {
+		t.Fatal("upgrade ignored later disclosure policy")
+	}
+	if _, err = os.Stat(filepath.Join(dir, ".reportgen", "backups")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("blocked upgrade produced backup")
+	}
+	if info, err := Show(ctx, Options{Path: dir}); err != nil || info.DatabaseSchemaVersion != schemaVersion {
+		t.Fatal("blocked upgrade changed database")
+	}
+}

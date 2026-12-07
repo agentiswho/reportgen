@@ -147,23 +147,20 @@ func validate(r Rules) bool {
 	return true
 }
 
-// Compile intersects trusted global/workspace rules independently for every
-// audience, operation, detail and field. It binds a fingerprint to the full
-// effective policy and scope; callers cannot use it as an authorization token.
-func Compile(global, workspace Rules, scope Scope, request Request) (Policy, error) {
-	if !validate(global) || !validate(workspace) || !validOperation(request.Operation) || !has(audiences, request.Audience) || !has(details, request.Detail) || request.Destination != "local" && request.Destination != "external" || request.Operation == ExternalPublication && request.Destination != "external" || !validHex(scope.WorkspaceID, 32) || !validID(scope.PrincipalID) || !validHex(scope.SourceScopeID, 64) || len(scope.RepositoryIDs) > 100000 {
-		return Policy{}, fail("POLICY_INVALID")
+// ValidateRules rejects unknown grants and non-monotonic detail profiles.
+func ValidateRules(r Rules) error {
+	if !validate(r) {
+		return fail("POLICY_INVALID")
 	}
-	seen := map[string]bool{}
-	ids := append([]string(nil), scope.RepositoryIDs...)
-	for _, id := range ids {
-		if !validID(id) || seen[id] {
-			return Policy{}, fail("POLICY_INVALID")
-		}
-		seen[id] = true
+	return nil
+}
+
+// Intersect preserves only grants shared by both policy layers. Each input
+// must be a complete closed-world layer; absence of a layer is handled by its caller.
+func Intersect(global, workspace Rules) (Rules, error) {
+	if !validate(global) || !validate(workspace) {
+		return Rules{}, fail("POLICY_INVALID")
 	}
-	sort.Strings(ids)
-	scope.RepositoryIDs = ids
 	combined := Rules{Audiences: map[string]AudienceGrant{}, RequireExternalApproval: global.RequireExternalApproval || workspace.RequireExternalApproval}
 	for _, audience := range audiences {
 		a, b := global.Audiences[audience], workspace.Audiences[audience]
@@ -182,6 +179,31 @@ func Compile(global, workspace Rules, scope Scope, request Request) (Policy, err
 			ag.Operations[op] = grant
 		}
 		combined.Audiences[audience] = ag
+	}
+
+	return combined, nil
+}
+
+// Compile intersects trusted global/workspace rules independently for every
+// audience, operation, detail and field. It binds a fingerprint to the full
+// effective policy and scope; callers cannot use it as an authorization token.
+func Compile(global, workspace Rules, scope Scope, request Request) (Policy, error) {
+	if !validate(global) || !validate(workspace) || !validOperation(request.Operation) || !has(audiences, request.Audience) || !has(details, request.Detail) || request.Destination != "local" && request.Destination != "external" || request.Operation == ExternalPublication && request.Destination != "external" || !validHex(scope.WorkspaceID, 32) || !validID(scope.PrincipalID) || !validHex(scope.SourceScopeID, 64) || len(scope.RepositoryIDs) > 100000 {
+		return Policy{}, fail("POLICY_INVALID")
+	}
+	seen := map[string]bool{}
+	ids := append([]string(nil), scope.RepositoryIDs...)
+	for _, id := range ids {
+		if !validID(id) || seen[id] {
+			return Policy{}, fail("POLICY_INVALID")
+		}
+		seen[id] = true
+	}
+	sort.Strings(ids)
+	scope.RepositoryIDs = ids
+	combined, err := Intersect(global, workspace)
+	if err != nil {
+		return Policy{}, err
 	}
 
 	payload, err := json.Marshal(struct {

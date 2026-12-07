@@ -66,6 +66,11 @@ func openIssueStoreMode(ctx context.Context, opts Options, write, allowRecovery 
 	if e != nil {
 		return nil, e
 	}
+	if disclosureConfigured(config) {
+		// Until every query and collection result is policy-filtered, refuse
+		// data operations when a disclosure policy is explicitly configured.
+		return nil, failure("DISCLOSURE_ENFORCEMENT_UNAVAILABLE")
+	}
 	var timeout time.Duration
 	s.scope, timeout, e = makeScope(config.Config)
 	if e != nil {

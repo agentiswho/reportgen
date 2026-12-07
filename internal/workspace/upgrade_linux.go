@@ -20,11 +20,32 @@ func upgradeWith(ctx context.Context, opts Options, plan []migration) (Info, err
 }
 
 func upgradeWithHook(ctx context.Context, opts Options, plan []migration, afterBackup func()) (Info, error) {
+	return upgradeWithHooks(ctx, opts, plan, afterBackup, nil)
+}
+func upgradeWithHooks(ctx context.Context, opts Options, plan []migration, afterBackup, afterInitialCheck func()) (Info, error) {
 	root, abs, err := openRoot(opts.Path, false)
 	if err != nil {
 		return Info{}, err
 	}
 	defer root.Close()
+	// Check before creating the lock file, then recheck under the lock below.
+	initialData, exists, err := readConfig(root)
+	if err != nil {
+		return Info{}, err
+	}
+	if !exists {
+		return Info{}, failure("WORKSPACE_NOT_FOUND")
+	}
+	initial, err := loadConfig(abs, initialData)
+	if err != nil {
+		return Info{}, err
+	}
+	if disclosureConfigured(initial) {
+		return Info{}, failure("DISCLOSURE_ENFORCEMENT_UNAVAILABLE")
+	}
+	if afterInitialCheck != nil {
+		afterInitialCheck()
+	}
 	lock, err := acquireInitLock(root)
 	if err != nil {
 		return Info{}, err
@@ -40,6 +61,9 @@ func upgradeWithHook(ctx context.Context, opts Options, plan []migration, afterB
 	result, err := loadConfig(abs, data)
 	if err != nil {
 		return Info{}, err
+	}
+	if disclosureConfigured(result) {
+		return Info{}, failure("DISCLOSURE_ENFORCEMENT_UNAVAILABLE")
 	}
 	scope, timeout, err := makeScope(result.Config)
 	if err != nil {

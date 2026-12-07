@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/agentiswho/reportgen/internal/disclosure"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"go.yaml.in/yaml/v3"
 )
@@ -43,11 +44,12 @@ type Options struct {
 }
 
 type Result struct {
-	Valid         bool           `json:"valid"`
-	SchemaVersion int            `json:"schema_version"`
-	Warnings      []Diagnostic   `json:"warnings"`
-	Diagnostics   []Diagnostic   `json:"diagnostics,omitempty"`
-	Config        map[string]any `json:"config,omitempty"`
+	Valid         bool             `json:"valid"`
+	SchemaVersion int              `json:"schema_version"`
+	Warnings      []Diagnostic     `json:"warnings"`
+	Diagnostics   []Diagnostic     `json:"diagnostics,omitempty"`
+	Config        map[string]any   `json:"config,omitempty"`
+	Disclosure    disclosure.Rules `json:"-"`
 }
 
 func Schema() []byte { return bytes.Clone(schemaJSON) }
@@ -217,6 +219,16 @@ func Load(opts Options) Result {
 	if ds = validateSemantics(effective); len(ds) != 0 {
 		r.Diagnostics = ds
 		return r
+	}
+	var disclosureErr error
+	var policyPresent bool
+	r.Disclosure, policyPresent, disclosureErr = intersectDisclosureLayers(global, workspace, opts.Overrides)
+	if disclosureErr != nil {
+		r.Diagnostics = []Diagnostic{diag("CONFIG_INVALID", "$.security.disclosure", "Disclosure detail grants are inconsistent.")}
+		return r
+	}
+	if policyPresent {
+		object(effective["security"])["disclosure"] = disclosureAsConfig(r.Disclosure)
 	}
 	r.Valid = true
 	r.Config = effective
@@ -397,7 +409,7 @@ var knownPathSegments = map[string]bool{
 	"project_contexts": true, "project_numbers": true, "default_brand": true, "mapping": true, "default_project_fields": true,
 	"project_overrides": true, "fields": true, "statuses": true, "backlog": true, "active": true, "review": true, "completed": true, "cancelled": true,
 	"analytics": true, "effort": true, "internal_unit": true, "display_unit": true, "branding": true, "default_profile": true, "profiles": true,
-	"security": true, "allow_external_paths": true, "allow_remote_assets": true, "include_private_comments": true,
+	"security": true, "allow_external_paths": true, "allow_remote_assets": true, "include_private_comments": true, "disclosure": true, "require_external_approval": true, "audiences": true, "internal": true, "client": true, "public": true, "query": true, "agent_context": true, "export": true, "external_publication": true, "allowed": true, "private_repositories": true, "summary": true, "standard": true, "full": true,
 	"collection": true, "issues": true, "pull_requests": true, "comments": true, "status": true, "priority": true, "story_points": true, "storage": true, "busy_timeout": true,
 	"estimated_hours": true, "allocated_hours": true, "actual_hours": true, "remaining_hours": true, "start_date": true, "target_date": true,
 	"actual_start": true, "actual_end": true, "iteration": true, "progress": true,
@@ -426,7 +438,26 @@ func merge(dst, src map[string]any) {
 				continue
 			}
 		}
-		dst[key] = value
+		dst[key] = cloneValue(value)
+	}
+}
+
+func cloneValue(value any) any {
+	switch v := value.(type) {
+	case map[string]any:
+		result := map[string]any{}
+		for key, child := range v {
+			result[key] = cloneValue(child)
+		}
+		return result
+	case []any:
+		result := make([]any, len(v))
+		for i, child := range v {
+			result[i] = cloneValue(child)
+		}
+		return result
+	default:
+		return value
 	}
 }
 
