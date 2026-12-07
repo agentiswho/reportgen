@@ -1,5 +1,7 @@
 # Roles and coordination
 
+Every role, SOUL and delegated task follows the [agent security protocol](security.md). Transfer only cleared task-scoped evidence to an authorized receiver; a profile or role change cannot grant access or bypass the outbound gate.
+
 Choose the existing role that owns the requested outcome using the [role table](../README.md). Read its PROFILE.md and SOUL.md, state the role and bounded task, and keep it through the task. If the assignment changes materially, state the change explicitly; a new role name does not authorize new actions or independent self-review.
 
 Profiles define responsibilities and useful outputs. They are not an orchestration system, mandatory staffing plan or proof that tools are installed. One engineer can implement and test a change. Bring in another role when its distinct expertise or required independence is needed, using only available and authorized coordination mechanisms.

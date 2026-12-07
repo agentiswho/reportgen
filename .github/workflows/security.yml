@@ -1,0 +1,43 @@
+name: Security
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  secret-scan:
+    name: Secret scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch pinned scanner
+        shell: bash
+        run: |
+          set -euo pipefail
+          scanner_dir="$(mktemp -d)"
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+            'https://github.com/betterleaks/betterleaks/releases/download/v1.10.1/betterleaks_1.10.1_linux_x64.tar.gz' \
+            --output "$scanner_dir/scanner.tar.gz"
+          echo 'c174b42d7aa60caf58c0c3e555c0e4bed01fe6b0d99a412bce777b5af4ce913e  '"$scanner_dir/scanner.tar.gz" | sha256sum --check --status
+          tar -xzf "$scanner_dir/scanner.tar.gz" -C "$scanner_dir" betterleaks
+          echo "REPORTGEN_SCANNER=$scanner_dir/betterleaks" >> "$GITHUB_ENV"
+      - name: Verify detector and scan history
+        shell: bash
+        run: |
+          set -euo pipefail
+          if PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_security_scan.py' >/dev/null 2>&1; then
+            echo 'scanner regression tests: PASS'
+          else
+            echo 'scanner regression tests: BLOCKED' >&2
+            exit 1
+          fi
+          python3 scripts/security_scan.py --scanner "$REPORTGEN_SCANNER" --self-test
+          python3 scripts/security_scan.py --scanner "$REPORTGEN_SCANNER" --repo .

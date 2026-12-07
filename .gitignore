@@ -6,3 +6,12 @@
 /bin/
 /dist/
 *.log
+
+# Restricted agent runtime storage; shared policies/profiles remain tracked.
+/.agents/local/
+/.agents/runtime/
+/.agents/sessions/
+/.agents/cache/
+/.agents/transcripts/
+/.agents/private/
+/.codex/local/

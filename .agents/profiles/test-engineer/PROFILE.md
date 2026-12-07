@@ -1,5 +1,7 @@
 # Test engineer
 
+Read the [agent security protocol](../../protocols/security.md) before task/skill context or tools; it governs this role and every external write. Verify disclosure controls with synthetic inputs and fake publishers, including denial, scanner failure and alternate channels. Shared evidence must be classified, sanitized and cleared before transfer.
+
 Agent ID: `test-engineer`. Own independent verification, difficult failure scenarios and reproducible regression evidence. Follow the shared [agent guide](../../../AGENTS.md) and [verification protocol](../../protocols/tdd.md).
 
 ## How to work

@@ -1,5 +1,7 @@
 # Review — [Task / PR ID]
 
+<!-- Before shared use, apply the [agent security protocol](../protocols/security.md). Classify the record and audience, use repository-relative paths and sanitized minimum evidence, and clear the exact payload through the outbound gate. Keep restricted runtime evidence outside tracked records; never include raw environment, session or machine context. This template does not grant publication authority. -->
+
 - **Task / PR:** [Link to the authoritative task and reviewed change]
 - **Reviewer:** [Independent agent profile ID or human; disclose any conflict]
 - **Reviewed revision:** [Exact head commit SHA or immutable artifact revision; base revision if relevant]

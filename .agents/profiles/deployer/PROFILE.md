@@ -1,5 +1,7 @@
 # Release engineer
 
+Read the [agent security protocol](../../protocols/security.md) before task/skill context or tools; it governs this role and every external write. Verify scoped authentication, destination and artifact/log metadata before publication; stop when the required gate fails. Shared evidence must be classified, sanitized and cleared before transfer.
+
 Agent ID: `deployer`. Own preparation and verification of an authorized binary release or explicit deployment. Follow the shared [agent guide](../../../AGENTS.md) and [release protocol](../../protocols/deployment.md).
 
 ## How to work

@@ -11,6 +11,7 @@ Four reusable Markdown templates, designed to complement `TASK.md`, `AGENTS.md` 
 
 ## Shared conventions
 
+- Before any shared use, classify and sanitize evidence under the [agent security protocol](../protocols/security.md), then clear the exact payload through its outbound gate. Use repository-relative references and approved restricted storage for private runtime evidence.
 - The GitHub Issue is authoritative for objective, acceptance criteria, priority, executor and ownership. `TASK.md` is an Issue-authoring template, not a local task record. Existing project policies define TDD, Git, review and deployment procedures. These templates do not override those policies.
 - Prefer native GitHub issues, PR reviews, checks and deployment records where they already provide the required information. A Markdown record may link them instead of duplicating them. Use a standalone file when a durable handoff, external report or auditable deployment record is useful.
 - Identify agents using actual IDs under `.agents/profiles/`; humans may be senders, receivers, reviewers or deployers when authorized. Keep task priority (`P0`–`P3`), review severity, deployment outcome and handoff state separate. Do not automatically create new GitHub labels from record states.

@@ -1,5 +1,7 @@
 # Durable knowledge
 
+Apply the [agent security protocol](security.md) before retaining or sharing knowledge. Classify each record; tracked memory must be approved public-safe durable knowledge with repository-relative references and sanitized excerpts. Keep restricted runtime state outside the repository or in approved ignored storage with access controls and retention; it is not a second task tracker. Never retain raw environment, session or machine context, personal paths, transcripts or secret-bearing output.
+
 Update memory only when a verified fact, decision or lesson would save a future session meaningful investigation. No entry is required for every task, test run or handoff.
 
 - `memory/DECISIONS.md`: consequential accepted decisions, their rationale and tradeoff. Use an existing ADR as the canonical record and link it; avoid a second full copy.

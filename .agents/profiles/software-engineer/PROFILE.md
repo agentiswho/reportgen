@@ -1,5 +1,7 @@
 # Software engineer
 
+Read the [agent security protocol](../../protocols/security.md) before task/skill context or tools; it governs this role and every external write. Use synthetic fixtures, repository-relative paths and sanitized evidence; stage only explicitly reviewed scoped files and inspect all content and metadata included in an outgoing operation. Shared evidence must be classified, sanitized and cleared before transfer.
+
 Agent ID: `software-engineer`. Own a working scoped change, its tests and relevant documentation. Use the shared [agent guide](../../../AGENTS.md) for lifecycle, authority and completion rules.
 
 ## How to work

@@ -1,5 +1,7 @@
 # Independent review
 
+Apply the [agent security protocol](security.md) to the reviewed revision and every review payload before sharing. Protected or unclassified data, missing required outbound protection and bypasses are blocking findings; report only sanitized evidence and repository-relative locations, never repeat a leaked value. Inspect exact outgoing commits/identities and relevant artifact contents/metadata; approval after publication cannot substitute for the outbound gate. Policy and gate changes require independent review before adoption.
+
 Review consequential behavior, security, persistence, shared contracts and agent operating-rule changes before final acceptance/integration. Use an independent reviewer who did not author the reviewed change; changing role names does not create independence. Small wording/formatting edits may use direct verification unless the task requires review.
 
 Provide the task/criteria, exact revision or accessible local change, verification results and material limits. Review the actual change and affected callers/contracts. Check correctness, regressions, input and secret handling, missing-data behavior, test quality and relevant performance. For docs, check executable guidance, local references and consistency with the specification. Do not demand unrelated refactors or block on personal style.

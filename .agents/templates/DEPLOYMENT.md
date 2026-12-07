@@ -1,5 +1,7 @@
 # Deployment — [Deployment ID / service / version]
 
+<!-- Before shared use, apply the [agent security protocol](../protocols/security.md). Classify the record and audience, use repository-relative paths and sanitized minimum evidence, and clear the exact payload through the outbound gate. Keep restricted runtime evidence outside tracked records; never include raw environment, session or machine context. This template does not grant publication authority. -->
+
 - **Change / release:** [Task, PR or release reference]
 - **Target:** [Environment, service, cluster/namespace or equivalent deployment destination]
 - **Deployer:** [Agent profile ID or human]

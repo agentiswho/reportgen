@@ -1,5 +1,7 @@
 # Release and deployment
 
+Apply the [agent security protocol](security.md) to release/deployment tools, logs, notes and artifacts before any transfer. Inspect visible and embedded data, archive paths, debug/source paths and metadata using synthetic checks where appropriate; minimize scoped authentication without exposing values. Uninspectable artifacts, protected data or an unavailable required gate block publication. Share only cleared evidence with repository-relative references.
+
 ReportGen is distributed as a local CLI binary; a hosted service is not assumed. Apply this protocol when preparing/publishing a release or deploying to an explicitly identified target. It is not a gate for ordinary local implementation.
 
 ## Prepare before execution
