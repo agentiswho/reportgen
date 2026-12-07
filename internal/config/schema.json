@@ -29,6 +29,7 @@
     }},
     "branding": {"type": "object", "additionalProperties": false, "properties": {"default_profile": {"$ref": "#/$defs/id"}, "profiles": {"$ref": "#/$defs/strings"}}},
     "security": {"type": "object", "additionalProperties": false, "properties": {"allow_external_paths": {"type": "boolean"}, "allow_remote_assets": {"type": "boolean"}, "include_private_comments": {"type": "boolean"}}},
+    "storage": {"type": "object", "additionalProperties": false, "properties": {"busy_timeout": {"type": "string", "minLength": 1, "maxLength": 20}}},
     "collection": {"type": "object", "additionalProperties": false, "properties": {"repositories": {"type": "boolean"}, "issues": {"type": "boolean"}, "pull_requests": {"type": "boolean"}, "projects": {"type": "boolean"}, "comments": {"type": "boolean"}}}
   },
   "$defs": {

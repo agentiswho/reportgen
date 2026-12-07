@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -139,6 +140,9 @@ __reportgen_get_completion_results
 }
 
 func TestWorkspaceProcessReopen(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("secure workspace storage is currently Linux-only")
+	}
 	binary := filepath.Join(t.TempDir(), "reportgen")
 	if output, err := exec.Command("go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, output)
@@ -167,7 +171,9 @@ func TestWorkspaceProcessReopen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("show: %v", err)
 	}
-	if created["workspace_id"] == "" || created["workspace_id"] != reopened["workspace_id"] {
+	createdID, createdOK := created["workspace_id"].(string)
+	reopenedID, reopenedOK := reopened["workspace_id"].(string)
+	if !createdOK || !reopenedOK || createdID == "" || createdID != reopenedID {
 		t.Fatalf("identity not persisted")
 	}
 	if _, err := run("init", "--workspace", "project", "--owner", "example", "--owner-type", "organization", "--format", "json"); err == nil {
