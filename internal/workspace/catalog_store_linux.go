@@ -56,31 +56,9 @@ func SaveCatalog(ctx context.Context, opts Options, scope catalogs.Scope, source
 	if principal.String != *s.observed {
 		return CatalogCollectionInfo{}, failure("WORKSPACE_PRINCIPAL_MISMATCH")
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM issue_repositories WHERE owner=? COLLATE NOCASE AND name=? COLLATE NOCASE LIMIT 2`, scope.Owner, scope.Repository)
+	repoID, err := uniqueCatalogRepository(ctx, tx, scope.Owner, scope.Repository)
 	if err != nil {
-		return CatalogCollectionInfo{}, sqliteError(err)
-	}
-	if !rows.Next() {
-		e := rows.Err()
-		rows.Close()
-		if e != nil {
-			return CatalogCollectionInfo{}, sqliteError(e)
-		}
-		return CatalogCollectionInfo{}, failure("SOURCE_NOT_RETAINED")
-	}
-	var repoID string
-	if err = rows.Scan(&repoID); err != nil {
-		rows.Close()
-		return CatalogCollectionInfo{}, sqliteError(err)
-	}
-	if rows.Next() {
-		rows.Close()
-		return CatalogCollectionInfo{}, failure("SOURCE_INCONSISTENT")
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return CatalogCollectionInfo{}, sqliteError(err)
+		return CatalogCollectionInfo{}, err
 	}
 	if repoID != scope.RepositoryID {
 		return CatalogCollectionInfo{}, failure("WORKSPACE_SCOPE_MISMATCH")
@@ -137,4 +115,68 @@ func SaveCatalog(ctx context.Context, opts Options, scope catalogs.Scope, source
 		return CatalogCollectionInfo{}, sqliteError(err)
 	}
 	return CatalogCollectionInfo{SnapshotID: snapshot, Reused: reused, Count: count, Status: canonical.Status, Consistency: canonical.Consistency}, nil
+}
+
+// CatalogCollectionSettings resolves a unique retained repository before any
+// network request. Call again after verifying the source principal.
+func CatalogCollectionSettings(ctx context.Context, opts Options, repo string) (CatalogSettings, error) {
+	s, err := openIssueStoreMode(ctx, opts, false, false)
+	if err != nil {
+		return CatalogSettings{}, err
+	}
+	defer s.close()
+	if !s.allowed(issues.Repository{Owner: s.scope.Owner, Name: repo}) {
+		return CatalogSettings{}, failure("WORKSPACE_SCOPE_MISMATCH")
+	}
+	tx, err := s.db.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return CatalogSettings{}, sqliteError(err)
+	}
+	defer tx.Rollback()
+	if err = s.checkScope(ctx, tx); err != nil {
+		return CatalogSettings{}, err
+	}
+	var principal sql.NullString
+	if err = tx.QueryRowContext(ctx, `SELECT principal_id FROM source_scope WHERE workspace_id=?`, s.id).Scan(&principal); err != nil {
+		return CatalogSettings{}, sqliteError(err)
+	}
+	if !principal.Valid || !validIssueID(principal.String) {
+		return CatalogSettings{}, failure("WORKSPACE_PRINCIPAL_UNBOUND")
+	}
+	repoID, err := uniqueCatalogRepository(ctx, tx, s.scope.Owner, repo)
+	if err != nil {
+		return CatalogSettings{}, err
+	}
+	if err = tx.Commit(); err != nil {
+		return CatalogSettings{}, sqliteError(err)
+	}
+	return CatalogSettings{WorkspaceID: s.id, Scope: catalogs.Scope{Host: s.scope.Host, Owner: s.scope.Owner, Repository: strings.ToLower(repo), RepositoryID: repoID}}, nil
+}
+
+func uniqueCatalogRepository(ctx context.Context, tx *sql.Tx, owner, repo string) (string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM issue_repositories WHERE owner=? COLLATE NOCASE AND name=? COLLATE NOCASE LIMIT 2`, owner, repo)
+	if err != nil {
+		return "", sqliteError(err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if err = rows.Err(); err != nil {
+			return "", sqliteError(err)
+		}
+		return "", failure("SOURCE_NOT_RETAINED")
+	}
+	var id string
+	if err = rows.Scan(&id); err != nil {
+		return "", sqliteError(err)
+	}
+	if rows.Next() {
+		return "", failure("SOURCE_INCONSISTENT")
+	}
+	if err = rows.Err(); err != nil {
+		return "", sqliteError(err)
+	}
+	if !validIssueID(id) {
+		return "", failure("DATABASE_ERROR")
+	}
+	return id, nil
 }

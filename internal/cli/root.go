@@ -127,6 +127,11 @@ func Execute(ctx context.Context, args []string, out, errout io.Writer) int {
 		return 2
 	}
 	var collectErr collectionError
+	var partial partialCollectionError
+	if errors.As(err, &partial) {
+		logger.Error("collection may be incomplete", "code", "SOURCE_PARTIAL")
+		return 7
+	}
 	if errors.As(err, &collectErr) {
 		logger.Error("issue collection failed", "code", collectErr.code)
 		return 1

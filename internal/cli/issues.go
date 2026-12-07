@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/agentiswho/reportgen/internal/catalogs"
 	"github.com/agentiswho/reportgen/internal/github"
 	"github.com/agentiswho/reportgen/internal/issues"
 	"github.com/agentiswho/reportgen/internal/repositories"
@@ -15,6 +16,10 @@ import (
 type collectionError struct{ code string }
 
 func (e collectionError) Error() string { return "collection failed" }
+
+type partialCollectionError struct{}
+
+func (partialCollectionError) Error() string { return "collection is partial" }
 func writeIssueResult(cmd *cobra.Command, format string, value any) error {
 	if format != "text" && format != "json" {
 		return errors.New("unsupported format")
@@ -36,6 +41,13 @@ func collectCommand(format *string) *cobra.Command {
 			return errors.New("unsupported format")
 		}
 		opts := workspace.Options{Path: dir}
+		kind := github.CatalogKind(resource)
+		if kind == github.CatalogLabels || kind == github.CatalogIssueTypes || kind == github.CatalogMilestones {
+			if dryRun {
+				return errors.New("unsupported collection selection")
+			}
+			return collectCatalog(cmd, opts, repo, kind, *format)
+		}
 		if resource == "repositories" {
 			if repo != "" {
 				return errors.New("repository selection is not used for discovery")
@@ -80,9 +92,47 @@ func collectCommand(format *string) *cobra.Command {
 	}}
 	cmd.Flags().StringVar(&dir, "workspace", ".", "Workspace directory")
 	cmd.Flags().StringVar(&repo, "repo", "", "Configured repository name")
-	cmd.Flags().StringVar(&resource, "resource", "issues", "Resource to collect: issues or repositories")
+	cmd.Flags().StringVar(&resource, "resource", "issues", "Resource to collect: issues, repositories, labels, issue_types or milestones")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Preview repository discovery without changing the workspace database")
 	return cmd
+}
+
+func collectCatalog(cmd *cobra.Command, opts workspace.Options, repo string, kind github.CatalogKind, format string) error {
+	settings, err := workspace.CatalogCollectionSettings(cmd.Context(), opts, repo)
+	if err != nil {
+		return workspaceError{err}
+	}
+	client, err := github.New(github.Config{Host: settings.Scope.Host, Owner: settings.Scope.Owner, Include: []string{settings.Scope.Repository}})
+	if err != nil {
+		return collectionError{"GH_SCOPE_INVALID"}
+	}
+	opts.ExpectedWorkspaceID = settings.WorkspaceID
+	health, err := client.Check(cmd.Context())
+	if err != nil {
+		return collectionError{githubCode(err)}
+	}
+	opts.Principal = &workspace.Principal{Host: settings.Scope.Host, ID: health.PrincipalID}
+	settings, err = workspace.CatalogCollectionSettings(cmd.Context(), opts, repo)
+	if err != nil {
+		return workspaceError{err}
+	}
+	snapshot, err := catalogs.Collect(cmd.Context(), client, settings.Scope, health.PrincipalID, kind)
+	if err != nil {
+		var sourceErr *catalogs.Error
+		if errors.As(err, &sourceErr) {
+			return collectionError{sourceErr.Code}
+		}
+		return collectionError{githubCode(err)}
+	}
+	result, err := workspace.SaveCatalog(cmd.Context(), opts, settings.Scope, snapshot, time.Now().UTC())
+	if err != nil {
+		return workspaceError{err}
+	}
+	if err = writeIssueResult(cmd, format, result); err != nil {
+		return err
+	}
+	// Changes between pages mean the observation cannot prove completeness.
+	return partialCollectionError{}
 }
 func collectRepositories(cmd *cobra.Command, opts workspace.Options, dryRun bool, format string) error {
 	settings, err := workspace.RepositoryCollectionSettings(cmd.Context(), opts, dryRun)

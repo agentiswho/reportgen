@@ -181,6 +181,15 @@ func TestCatalogSaveRejectsRepositoryMismatchAndAmbiguity(t *testing.T) {
 	if _, err := SaveIssues(ctx, opts, issueSnapshot("label"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
+	settings, err := CatalogCollectionSettings(ctx, opts, "APP")
+	if err != nil || settings.Scope.RepositoryID != "101" || settings.Scope.Repository != "app" {
+		t.Fatal("retained repository not resolved", err)
+	}
+	wrongPrincipal := opts
+	wrongPrincipal.Principal = &Principal{Host: "github.com", ID: "102"}
+	if _, err = CatalogCollectionSettings(ctx, wrongPrincipal, "app"); Code(err) != "WORKSPACE_PRINCIPAL_MISMATCH" {
+		t.Fatal("different source principal accepted", err)
+	}
 	wrongScope := catalogScope()
 	wrongScope.RepositoryID = "102"
 	wrongCatalog := labelCatalog()
@@ -199,6 +208,9 @@ func TestCatalogSaveRejectsRepositoryMismatchAndAmbiguity(t *testing.T) {
 	}
 	if _, err = SaveCatalog(ctx, opts, catalogScope(), labelCatalog(), time.Now()); Code(err) != "SOURCE_INCONSISTENT" {
 		t.Fatal("ambiguous repository accepted", err)
+	}
+	if _, err = CatalogCollectionSettings(ctx, opts, "app"); Code(err) != "SOURCE_INCONSISTENT" {
+		t.Fatal("ambiguous repository reached source selection", err)
 	}
 	store, err = openIssueStore(ctx, opts, false)
 	if err != nil {
