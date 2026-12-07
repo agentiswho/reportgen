@@ -1,0 +1,171 @@
+package workspace
+
+import (
+	"encoding/json"
+	"strings"
+	"time"
+
+	"github.com/agentiswho/reportgen/internal/issues"
+)
+
+// mergeIssueDelta constructs a detached candidate; it neither persists data nor
+// advances a checkpoint. Callers must bind the delta to a verified source and
+// commit the result, history and checkpoint in one transaction. A
+// RECONCILIATION_REQUIRED result must not advance a checkpoint; a fresh full
+// observation is needed when source metadata changes independently.
+func mergeIssueDelta(base issues.Snapshot, delta issues.Delta) (issues.Snapshot, error) {
+	if delta.Status != "pages_complete" || delta.Consistency != "non_atomic" {
+		return issues.Snapshot{}, failure("SOURCE_INCONSISTENT")
+	}
+	lower, err := time.Parse(time.RFC3339Nano, delta.Since)
+	if err != nil || lower.IsZero() || lower.UTC().Year() < 1 || lower.UTC().Year() > 9999 || lower.UTC().Format(time.RFC3339Nano) != delta.Since {
+		return issues.Snapshot{}, failure("SOURCE_INVALID")
+	}
+	prior, _, err := canonicalIssues(base)
+	if err != nil {
+		return issues.Snapshot{}, err
+	}
+	incoming, _, err := canonicalIssues(issues.Snapshot{Repository: delta.Repository, TypeCapability: delta.TypeCapability, Issues: delta.Issues})
+	if err != nil {
+		// Non-atomic pages can disagree on independently changing references.
+		// A later full observation must itself pass validation before commit.
+		if Code(err) == "SOURCE_INCONSISTENT" {
+			return issues.Snapshot{}, failure("RECONCILIATION_REQUIRED")
+		}
+		return issues.Snapshot{}, err
+	}
+	if prior.Repository.ID != incoming.Repository.ID || !strings.EqualFold(prior.Repository.Owner, incoming.Repository.Owner) || !strings.EqualFold(prior.Repository.Name, incoming.Repository.Name) {
+		return issues.Snapshot{}, failure("SOURCE_SCOPE_MISMATCH")
+	}
+	if prior.TypeCapability != incoming.TypeCapability {
+		return issues.Snapshot{}, failure("SOURCE_INCONSISTENT")
+	}
+	if independentMetadataChanged(prior.Issues, incoming.Issues) {
+		return issues.Snapshot{}, failure("RECONCILIATION_REQUIRED")
+	}
+	positions := make(map[string]int, len(prior.Issues))
+	for i, item := range prior.Issues {
+		if _, _, ok := issueCreationAndUpdate(item); !ok {
+			return issues.Snapshot{}, failure("SOURCE_INCONSISTENT")
+		}
+		positions[item.ID] = i
+	}
+	for _, item := range incoming.Issues {
+		created, updated, ok := issueCreationAndUpdate(item)
+		if !ok || updated.Before(lower) {
+			return issues.Snapshot{}, failure("SOURCE_INCONSISTENT")
+		}
+		index, exists := positions[item.ID]
+		if !exists {
+			positions[item.ID] = len(prior.Issues)
+			prior.Issues = append(prior.Issues, item)
+			continue
+		}
+		current := prior.Issues[index]
+		if item.Number != current.Number {
+			return issues.Snapshot{}, failure("SOURCE_INCONSISTENT")
+		}
+		oldCreated, previous, ok := issueCreationAndUpdate(current)
+		if !ok || !oldCreated.Equal(created) {
+			return issues.Snapshot{}, failure("SOURCE_INCONSISTENT")
+		}
+		if updated.Before(previous) {
+			continue
+		}
+		if updated.Equal(previous) {
+			a, e1 := json.Marshal(issueComparableTimes(current))
+			b, e2 := json.Marshal(issueComparableTimes(item))
+			if e1 != nil || e2 != nil || string(a) != string(b) {
+				return issues.Snapshot{}, failure("RECONCILIATION_REQUIRED")
+			}
+			continue
+		}
+		prior.Issues[index] = item
+	}
+	result, _, err := canonicalIssues(prior)
+	if err != nil {
+		if Code(err) == "SOURCE_INCONSISTENT" {
+			return issues.Snapshot{}, failure("RECONCILIATION_REQUIRED")
+		}
+		return issues.Snapshot{}, err
+	}
+	return result, nil
+}
+
+// Metadata on shared references can change without changing Issue.updatedAt.
+// Without independently ordered source evidence it must not be overwritten
+// or discarded based on the Issue timestamp.
+func independentMetadataChanged(prior, incoming []issues.Issue) bool {
+	index := make(map[string]string)
+	add := func(key string, value any) bool {
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			return false
+		}
+		index[key] = string(encoded)
+		return true
+	}
+	compare := func(key string, value any) bool {
+		old, exists := index[key]
+		if !exists {
+			return false
+		}
+		encoded, err := json.Marshal(value)
+		return err != nil || old != string(encoded)
+	}
+	for _, item := range prior {
+		for _, v := range item.Labels {
+			if !add("label:"+v.ID, v) {
+				return true
+			}
+		}
+		for _, v := range item.Assignees {
+			if !add("assignee:"+v.ID, v) {
+				return true
+			}
+		}
+		if item.Type != nil && !add("type:"+item.Type.ID, item.Type) {
+			return true
+		}
+		if item.Milestone != nil && !add("milestone:"+item.Milestone.ID, item.Milestone) {
+			return true
+		}
+	}
+	for _, item := range incoming {
+		for _, v := range item.Labels {
+			if compare("label:"+v.ID, v) {
+				return true
+			}
+		}
+		for _, v := range item.Assignees {
+			if compare("assignee:"+v.ID, v) {
+				return true
+			}
+		}
+		if item.Type != nil && compare("type:"+item.Type.ID, item.Type) {
+			return true
+		}
+		if item.Milestone != nil && compare("milestone:"+item.Milestone.ID, item.Milestone) {
+			return true
+		}
+	}
+	return false
+}
+
+func issueCreationAndUpdate(item issues.Issue) (time.Time, time.Time, bool) {
+	created, e1 := time.Parse(time.RFC3339Nano, item.CreatedAt)
+	updated, e2 := time.Parse(time.RFC3339Nano, item.UpdatedAt)
+	return created, updated, e1 == nil && e2 == nil && created.UTC().Year() >= 1 && created.UTC().Year() <= 9999 && updated.UTC().Year() >= 1 && updated.UTC().Year() <= 9999 && !created.After(updated)
+}
+
+func issueComparableTimes(item issues.Issue) issues.Issue {
+	created, updated, _ := issueCreationAndUpdate(item)
+	item.CreatedAt = created.UTC().Format(time.RFC3339Nano)
+	item.UpdatedAt = updated.UTC().Format(time.RFC3339Nano)
+	if item.ClosedAt != nil {
+		closed, _ := time.Parse(time.RFC3339Nano, *item.ClosedAt)
+		v := closed.UTC().Format(time.RFC3339Nano)
+		item.ClosedAt = &v
+	}
+	return item
+}
