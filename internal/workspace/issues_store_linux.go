@@ -22,6 +22,7 @@ type issueStore struct {
 	db                     *database
 	scope                  sourceScope
 	id                     string
+	timeout                time.Duration
 	bodyAllowed            bool
 	typeFallback           map[string]string
 	observed               *string
@@ -67,8 +68,7 @@ func openIssueStoreMode(ctx context.Context, opts Options, write, allowRecovery 
 	if e != nil {
 		return nil, e
 	}
-	var timeout time.Duration
-	s.scope, timeout, e = makeScope(config.Config)
+	s.scope, s.timeout, e = makeScope(config.Config)
 	if e != nil {
 		return nil, e
 	}
@@ -107,7 +107,7 @@ func openIssueStoreMode(ctx context.Context, opts Options, write, allowRecovery 
 		return nil, e
 	}
 	if allowRecovery {
-		if e = recoverDatabase(ctx, s.store, timeout); e != nil {
+		if e = recoverDatabase(ctx, s.store, s.timeout); e != nil {
 			return nil, e
 		}
 	} else if _, e = s.store.Lstat(databaseName + "-journal"); e == nil {
@@ -115,7 +115,7 @@ func openIssueStoreMode(ctx context.Context, opts Options, write, allowRecovery 
 	} else if !errors.Is(e, os.ErrNotExist) {
 		return nil, failure("DATABASE_ERROR")
 	}
-	s.db, e = openDatabase(ctx, s.store, !write, timeout)
+	s.db, e = openDatabase(ctx, s.store, !write, s.timeout)
 	if e != nil {
 		return nil, e
 	}

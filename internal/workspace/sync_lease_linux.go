@@ -18,19 +18,26 @@ import (
 // Like the workspace itself, the lock assumes the owning OS user is trusted.
 type issueSyncLease struct {
 	file                      *os.File
+	storeDir                  *os.File
+	storeIdentity             os.FileInfo
 	workspaceID, repositoryID string
-	principalID               string
-	closeOnce                 sync.Once
+	principalID, host         string
+	mu                        sync.Mutex
+	closed                    bool
 }
 
 func (l *issueSyncLease) close() {
 	if l != nil {
-		l.closeOnce.Do(func() {
-			if l.file != nil {
-				unlockFile(l.file)
-				l.file.Close()
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if !l.closed && l.file != nil {
+			l.closed = true
+			unlockFile(l.file)
+			l.file.Close()
+			if l.storeDir != nil {
+				l.storeDir.Close()
 			}
-		})
+		}
 	}
 }
 
@@ -74,7 +81,20 @@ func acquireIssueSyncLease(ctx context.Context, opts Options, repository string)
 		f.Close()
 		return nil, err
 	}
-	lease := &issueSyncLease{file: f, workspaceID: s.id, repositoryID: repositoryID, principalID: principal}
+	dir, err := s.store.Open(".")
+	if err != nil {
+		unlockFile(f)
+		f.Close()
+		return nil, failure("WORKSPACE_ERROR")
+	}
+	identity, err := dir.Stat()
+	if err != nil {
+		dir.Close()
+		unlockFile(f)
+		f.Close()
+		return nil, failure("WORKSPACE_ERROR")
+	}
+	lease := &issueSyncLease{file: f, storeDir: dir, storeIdentity: identity, workspaceID: s.id, repositoryID: repositoryID, principalID: principal, host: s.scope.Host}
 	defer func() {
 		if err != nil {
 			lease.close()
