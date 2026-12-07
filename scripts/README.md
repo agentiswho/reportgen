@@ -7,7 +7,7 @@ The CI workflow pins Betterleaks v1.10.1 by release archive SHA-256 and checkout
 After obtaining and verifying the pinned binary through an authorized channel, run from the repository root:
 
 ```sh
-PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_security_scan.py'
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_*scan.py'
 python3 scripts/security_scan.py --scanner <verified-binary> --self-test
 python3 scripts/security_scan.py --scanner <verified-binary> --repo .
 ```
@@ -17,3 +17,18 @@ Exit zero means the requested check passed; nonzero blocks that check. The self-
 This is a second layer after content reaches GitHub. Default pattern detection does not establish that all paths, personal data, commit identities/messages, binary metadata, unsupported artifacts or confidential context were cleared. It covers neither Issue/PR text nor alternate API/MCP/shell publication channels. It cannot revoke ambient credentials or prevent bypass outside this job. Independent review protects changes to this workflow and scanner; register the observed `Secret scan` status as required only after verifying a real run. Local checks do not prove GitHub Actions passed.
 
 Tool choice: upstream [Gitleaks](https://github.com/gitleaks/gitleaks) states that it is feature complete with security fixes only and points to [Betterleaks](https://github.com/betterleaks/betterleaks). The pinned [Betterleaks release](https://github.com/betterleaks/betterleaks/releases/tag/v1.10.1) provides native binaries, explicit offline operation, redaction and default embedded detection rules. This bounded choice supplies a maintained pattern-scanning layer; it does not select or claim a complete disclosure-control runtime. Review upstream changes and revalidate synthetic detection, privacy and integrity before updating the pin.
+
+## Privacy-pattern checks
+
+`privacy_scan.py` complements secret detection with personal home/mount paths, non-approved email domains, credential-bearing URLs, restricted runtime/key filenames, and inspectability checks. It examines HTML/URL/common Unicode and JSON escape forms without printing matches. Approved synthetic example domains, `.invalid` domains and GitHub noreply metadata are permitted; placeholder home paths containing `<local-user>` stay usable in operating documentation.
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_*scan.py'
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/privacy_scan.py --payload-file <exact-text-payload>
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/privacy_scan.py --repo . --staged
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/privacy_scan.py --repo . --base <verified-base-commit-sha>
+```
+
+The outgoing-range check inspects full trees, filenames, commit messages and author/committer identities of every commit after a verified SHA-1 or SHA-256 ancestor base, including content removed before the current head. CI takes its base SHA from the GitHub event. Git transports and partial-clone lazy fetch are disabled; a missing object blocks inspection without fetching. Replacement objects, grafts and commit-graph optimization are disabled for the history walk. Signature display/verification and filesystem-monitor helpers are disabled so these reads cannot invoke repository-configured helpers. The staged mode checks the full index; it cannot establish future commit metadata. Zero means no selected rule matched; nonzero means blocked. Errors, invalid bases, binary/non-UTF-8 content, recognized archive/document/image/database/font formats, LFS pointers, symlinks/submodules, oversized input and unresolved index entries block inspection. Payload reads reject non-regular files without waiting on FIFOs. Output contains fixed rule identifiers only. No raw scanner reports are uploaded.
+
+These are bounded pattern checks, not authorization or data-classification enforcement. They do not prove that private source, confidential context, every encoding, archive/image/PDF metadata or alternate publication tools are safe. Unsupported formats need separate trusted inspection and explicit review rather than blanket exclusions. The caller must supply the authorized payload and verified outgoing base; arbitrary caller control is not a trusted approval binding. Existing public commit identity history remains an owner decision and is not rewritten by these checks.

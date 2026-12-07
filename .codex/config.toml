@@ -1,0 +1,40 @@
+# Conservative defaults for new trusted-project Codex sessions.
+# Managed requirements must prevent overrides before claiming mandatory isolation.
+default_permissions = "reportgen-local"
+approval_policy = "on-request"
+approvals_reviewer = "user"
+web_search = "disabled"
+
+[permissions.reportgen-local.filesystem]
+":root" = "deny"
+":minimal" = "read"
+":tmpdir" = "write"
+":slash_tmp" = "write"
+
+[permissions.reportgen-local.filesystem.":workspace_roots"]
+"." = "write"
+".git" = "read"
+".codex" = "read"
+"AGENTS.md" = "read"
+".agents/protocols" = "read"
+".agents/profiles" = "read"
+".agents/skills" = "read"
+".agents/templates" = "read"
+".github" = "read"
+".agents/local" = "deny"
+".agents/runtime" = "deny"
+".agents/sessions" = "deny"
+".agents/cache" = "deny"
+".agents/transcripts" = "deny"
+".agents/private" = "deny"
+".codex/local" = "deny"
+".env" = "deny"
+".env.*" = "deny"
+"**/.env" = "deny"
+"**/.env.*" = "deny"
+
+[permissions.reportgen-local.network]
+enabled = false
+
+[apps._default]
+enabled = false
