@@ -466,6 +466,11 @@ func validatePolicy(global, effective map[string]any) []Diagnostic {
 			return []Diagnostic{diag("POLICY_DENIED", "$.security."+key, "A configured security restriction cannot be weakened.")}
 		}
 	}
+	collectionPolicy, _ := global["collection"].(map[string]any)
+	collection, _ := effective["collection"].(map[string]any)
+	if allowed, ok := collectionPolicy["include_issue_bodies"].(bool); ok && !allowed && collection["include_issue_bodies"] == true {
+		return []Diagnostic{diag("POLICY_DENIED", "$.collection.include_issue_bodies", "A configured collection restriction cannot be weakened.")}
+	}
 	return nil
 }
 

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -339,7 +340,7 @@ func TestConfinedSQLiteMigrationAndReopen(t *testing.T) {
 	if err := migrate(ctx, db.db, destructive); Code(err) != "MIGRATION_APPROVAL_REQUIRED" {
 		t.Fatalf("destructive migration: %v", err)
 	}
-	if _, err := db.db.ExecContext(ctx, "PRAGMA user_version=2"); err != nil {
+	if _, err := db.db.ExecContext(ctx, "PRAGMA user_version="+strconv.Itoa(2)); err != nil {
 		t.Fatal(err)
 	}
 	if err := migrate(ctx, db.db, migrations); Code(err) != "MIGRATION_UNSUPPORTED" {
