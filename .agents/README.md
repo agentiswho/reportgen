@@ -13,13 +13,14 @@ Start with [AGENTS.md](../AGENTS.md). Use this directory to find the next useful
 | [code-reviewer](profiles/code-reviewer/PROFILE.md) | Independent review of a specific change | Actionable findings and a revision-specific decision |
 | [deployer](profiles/deployer/PROFILE.md) | Authorized binary release or deployment | Verified artifacts and an accurate release outcome |
 
-One task does not need all six roles. The implementation owner can write tests; independent testing and review provide separate evidence where required. A profile file does not start an agent. Use only delegation capabilities and authority actually available; otherwise leave a precise handoff and identify the missing review.
+Route the user's intent through the [execution loop](protocols/execution-loop.md) before choosing a role. For project-level work, the current agent can perform lightweight coordination using project-manager responsibilities; no separate manager session is required. State any transition to an implementation role. One task does not need all six roles. The implementation owner can write tests; independent testing and review provide separate evidence where required. A profile file does not start an agent. Use only delegation capabilities and authority actually available; otherwise leave a precise handoff and identify the missing review.
 
 ## Read rules when they apply
 
 | When | Read |
 | --- | --- |
 | Every task, before role/skill context, and every disclosure or trust-boundary crossing | [Agent security](protocols/security.md); mandatory for all roles and external writes, including Issue updates, commits and draft PRs. When runtime enforcement is missing, use only its bounded single-owner maintenance exception if eligible; otherwise follow its exact-payload human-review fallback. Policy text alone does not establish runtime enforcement. |
+| Routing startup intent; starting, continuing or resuming project/milestone work | [Execution loop](protocols/execution-loop.md); reconcile, recover, select, deliver and continue within a bounded scope |
 | Starting and completing work | [Task lifecycle](protocols/task-lifecycle.md), [Git](protocols/git.md), [verification/TDD](protocols/tdd.md) |
 | Assigning a role or coordinating overlapping work | [Profiles](protocols/profiles.md) |
 | Reviewing a consequential change | [Code review](protocols/code-review.md) |

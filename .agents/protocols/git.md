@@ -18,6 +18,12 @@ Commit, push, PR creation, merge, tags and release follow the authority already 
 
 Never discard or overwrite others' work, force-push, reset destructively or resolve conflicts blindly. Investigate conflicts and preserve the original state before asking for a decision that cannot safely be resolved. No GitHub status, PR, check or merge is claimed without observing it.
 
+## Checkpoint unfinished work
+
+Before review, transfer to another agent/session or a planned stop with unfinished work, preserve the actual working state using the simplest authorized mechanism: a scoped branch commit accessible to the receiver, an accessible PR, a verified shared worktree, or a sanitized patch/equivalent artifact in approved restricted storage. A local commit is durable locally but does not establish access from another environment. Publication is not required for every checkpoint; all commits and transfers still follow the security gate.
+
+Identify the exact revision or artifact (and any uncommitted delta), verification status, remaining work and next concrete action in the existing Issue/PR or necessary [handoff](handoff.md). Verify that the intended receiver can resolve/read that state through an authorized mechanism; a branch name or written handoff alone is insufficient. Shared uncommitted work must remain stable during review, or changes invalidate the reviewed content. If access cannot be established, retain what is safe locally and report the missing access/artifact without claiming review-readiness. On resume, investigate [recovery](execution-loop.md#recover-interrupted-work) before rebuilding.
+
 ## Deliver approved changes
 
 The owner's standing authorization in [AGENTS.md](../../AGENTS.md) covers commit, push, PR creation and merge of assigned repository work. The implementation/integration owner carries this flow through; an independent reviewer may carry it through when assigned integration, but must not edit the change and approve those same edits. A review decision alone is not authorization for unrelated work or release.

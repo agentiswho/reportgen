@@ -7,9 +7,10 @@ ReportGen is a local-first Go CLI for read-only GitHub collection, deterministic
 Before processing task context or executing a tool, read and obey [.agents/protocols/security.md](.agents/protocols/security.md). It governs every role, skill, handoff, report and external write. Standing delivery authority applies only to security-cleared operations. Never publish sensitive or unclassified data or bypass the outbound gate. If runtime enforcement is unavailable, use only its bounded single-owner maintenance exception when every condition passes; otherwise stop the affected write and use its human-reviewed fallback. Continue safe local work and report sanitized blockers. Proposed policy changes require independent review before adoption.
 
 1. Read [.agents/README.md](.agents/README.md) and the [knowledge index](.agents/docs/README.md).
-2. Use the assigned role, or choose the appropriate existing role and state it. Read its `PROFILE.md` and `SOUL.md` under `.agents/profiles/`. Profiles describe responsibilities, not running agents or extra permissions; do not silently switch roles.
-3. Read the user request or issue, relevant source and specification sections, and any linked handoff or relevant memory. Load other material only when needed.
-4. Follow [task lifecycle](.agents/protocols/task-lifecycle.md), [Git](.agents/protocols/git.md) and [verification](.agents/protocols/tdd.md). The README routes review, handoff, reporting, memory and release rules by trigger; do not load every protocol for every task.
+2. Interpret the requested intent before choosing a role. Use the [execution loop](.agents/protocols/execution-loop.md) to route project/milestone execution and resume requests; reconcile actual state before selecting work. A specific Issue or direct request stays bounded to its requested outcome.
+3. Use the assigned role, or choose the appropriate existing role and state it. Read its `PROFILE.md` and `SOUL.md` under `.agents/profiles/`. Profiles describe responsibilities, not running agents or extra permissions; do not silently switch roles.
+4. Read the user request or issue, relevant source and specification sections, and any linked handoff or relevant memory. Load other material only when needed.
+5. Follow [task lifecycle](.agents/protocols/task-lifecycle.md), [Git](.agents/protocols/git.md) and [verification](.agents/protocols/tdd.md). The README routes review, handoff, reporting, memory and release rules by trigger; do not load every protocol for every task.
 
 ## Execute useful work
 

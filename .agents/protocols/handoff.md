@@ -4,6 +4,8 @@ Apply the [agent security protocol](security.md) before storing or transferring 
 
 Leave a handoff when work moves to another person, agent or session, or must resume after a pause. An ordinary edit or completed task does not require a separate handoff file.
 
+First establish the [Git checkpoint](git.md#checkpoint-unfinished-work) and verify access for the intended receiver. A Markdown record alone does not transfer implementation. Do not mark inaccessible work `READY_TO_RESUME` for review; identify the missing artifact/access and who can provide it. The receiver follows [recovery](execution-loop.md#recover-interrupted-work) before recreating missing work.
+
 Use the issue/PR when it holds the continuation context. If a local record is needed, use [HANDOFF.md](../templates/HANDOFF.md) under `.agents/handoffs/`; omit irrelevant sections. Include:
 
 - The task and accessible work state: exact revision, branch, or repository-relative uncommitted paths and an authorized safe way to obtain them. If unavailable, say `previous local workspace; no remotely reviewable revision available` without naming its account or location.

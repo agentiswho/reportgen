@@ -8,4 +8,6 @@ Profiles define responsibilities and useful outputs. They are not an orchestrati
 
 For concurrent work, agree on separate outcomes and file ownership, stable shared inputs/contracts and an integration owner. Do not have two executors edit the same scope without coordination. Keep tightly coupled implementation and tests together unless independent work has a real benefit. Follow [handoff](handoff.md) for a transfer, not for every internal step.
 
+Use one assignment coordinator when the harness supports reliable coordination. Check active ownership through the [task lifecycle](task-lifecycle.md) before assignment and after claiming when possible. Prefer isolated branches/worktrees for concurrent changes; avoid concurrent mutations of one working tree. Issue claims are advisory, not atomic locks, and age alone is not expiry. If safe non-overlapping ownership cannot be established, fall back to sequential execution. Coordination adds no new role or authority.
+
 If a needed role/tool is unavailable, continue safe work within the current role, use a practical fallback, and identify any unsatisfied gate. Do not stop ordinary work merely because a project manager, TestGen or Graphify is absent.
