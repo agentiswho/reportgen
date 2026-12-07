@@ -1,6 +1,6 @@
 # Task lifecycle
 
-Follow the [agent security protocol](security.md) throughout the lifecycle. Every Issue, comment, label or milestone creation/edit is an external write and requires its outbound gate before sending, including claims and status updates. Use minimal public-safe evidence and a scoped publisher; when enforcement is unavailable, stop autonomous writes and use only the protocol's human-reviewed fallback. Continue safe local work without creating a substitute tracker.
+Follow the [agent security protocol](security.md) throughout the lifecycle. Every Issue, comment, label or milestone creation/edit is an external write and requires its outbound gate before sending, including claims and status updates. Use minimal public-safe evidence and a scoped publisher; when runtime enforcement is unavailable, use the protocol's bounded single-owner maintenance exception if eligible, otherwise its human-reviewed fallback. Do not request repeated approval for already authorized, cleared routine updates. Continue safe local work without creating a substitute tracker.
 
 Use this protocol to start, coordinate and finish a bounded outcome. Task authoring and label definitions belong to [TaskGen](../skills/teskgen/SKILL.md) and [TASK.md](../templates/TASK.md); do not maintain a second taxonomy here.
 

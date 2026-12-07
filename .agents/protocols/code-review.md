@@ -4,6 +4,8 @@ Apply the [agent security protocol](security.md) to the reviewed revision and ev
 
 Review consequential behavior, security, persistence, shared contracts and agent operating-rule changes before final acceptance/integration. Use an independent reviewer who did not author the reviewed change; changing role names does not create independence. Small wording/formatting edits may use direct verification unless the task requires review.
 
+In this single-owner project, a separate reviewing agent can satisfy independence. This does not imply a second human, second GitHub account or native GitHub approving review. Do not create those requirements from the word "independent". Record revision-specific review evidence in the PR and follow live repository rules; if an unexpected rule requires another account, investigate its source and owner intent rather than inviting collaborators or bypassing it.
+
 Provide the task/criteria, exact revision or accessible local change, verification results and material limits. Review the actual change and affected callers/contracts. Check correctness, regressions, input and secret handling, missing-data behavior, test quality and relevant performance. For docs, check executable guidance, local references and consistency with the specification. Do not demand unrelated refactors or block on personal style.
 
 Report real findings with a precise location, observed evidence, impact and smallest required correction. Match [REVIEW.md](../templates/REVIEW.md):

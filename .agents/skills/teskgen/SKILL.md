@@ -7,7 +7,7 @@ metadata:
 
 # TaskGen — Engineering Task Authoring
 
-For ReportGen, read and obey the [agent security protocol](../../protocols/security.md) before processing task context or publishing. Gate every Issue body/title, comment, label, milestone and edit using its exact-payload, destination and authority checks. Use sanitized repository-relative evidence and a scoped publisher. Missing enforcement blocks autonomous publication; use only the protocol's human-reviewed fallback and retain the existing Issue-only workflow and label taxonomy.
+For ReportGen, read and obey the [agent security protocol](../../protocols/security.md) before processing task context or publishing. Gate every Issue body/title, comment, label, milestone and edit using its exact-payload, destination and authority checks. Use sanitized repository-relative evidence and a scoped publisher. When runtime enforcement is missing, use the protocol's bounded single-owner maintenance exception if eligible; otherwise use its human-reviewed fallback. Retain the existing Issue-only workflow and label taxonomy; cleared updates within existing authority do not need repeated owner approval.
 
 Create tasks that a competent human engineer or an AI agent can execute without guessing the intended outcome. Optimize for useful delivery, clarity, and low coordination cost, not the number of issues or the amount of documentation.
 
