@@ -1,6 +1,6 @@
 # ReportGen
 
-ReportGen is an early-stage, local-first CLI for GitHub project intelligence and reusable reports. The current implementation provides help, version metadata, Bash completion, versioned configuration validation, local workspaces, permitted repository discovery, and collection and local queries for one configured repository's issues on supported Linux systems. Metrics and reports are not yet implemented.
+ReportGen is an early-stage, local-first CLI for GitHub project intelligence and reusable reports. The current implementation provides help, version metadata, Bash completion, versioned configuration validation, local workspaces, permitted repository discovery, and collection and local queries for one configured repository's issues on supported Linux systems. Pull-request and review collection is available as an explicitly partial local slice. Metrics and reports are not yet implemented.
 
 ## Build and run
 
@@ -37,4 +37,5 @@ The CLI and future MCP adapter are intended to call shared application services;
 See [configuration](docs/configuration.md) for supported fields, precedence, security restrictions and examples.
 See [workspaces](docs/workspaces.md) for local storage, recovery and platform limits.
 See [repository discovery](docs/repositories.md) for selection and dry-run behavior.
+See [partial pull-request collection](docs/pull-requests.md) for its outstanding scope and delivery gates.
 See [issue collection](docs/issues.md) for authentication, completeness, snapshots and privacy defaults.

@@ -776,3 +776,42 @@ func TestRepositoryListRejectsFilteredScopeBeforeExecution(t *testing.T) {
 		t.Fatal("filtered owner-wide REST request was not denied")
 	}
 }
+
+func TestPullRequestQueriesAreScopedAndOmitHeavyData(t *testing.T) {
+	c, err := newTestClient(Config{Host: "github.com", Owner: "example", Include: []string{"app"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodyFile := filepath.Join(t.TempDir(), "body")
+	t.Setenv("REPORTGEN_FAKE_BODY", bodyFile)
+	c.gh = fakeGH(t, `cat > "$REPORTGEN_FAKE_BODY"; printf 'HTTP/2.0 200 OK\r\n\r\n{"data":{"viewer":{"databaseId":100}}}'`)
+	for _, req := range []PullRequestGraphQLRequest{{Owner: "example", Repository: "app"}, {Owner: "example", Repository: "app", Number: 5, ReviewsAfter: "cursor+/="}} {
+		if _, err = c.PullRequestGraphQL(context.Background(), req); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(bodyFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc struct {
+			Query     string         `json:"query"`
+			Variables map[string]any `json:"variables"`
+		}
+		if json.Unmarshal(b, &doc) != nil {
+			t.Fatal("invalid query")
+		}
+		for _, field := range []string{"commits(", "files(", "diff(", "body", "comments(", "closingIssuesReferences("} {
+			if strings.Contains(doc.Query, field) {
+				t.Fatal("heavy or private field requested")
+			}
+		}
+		if req.Number > 0 && doc.Variables["reviewsAfter"] != "cursor+/=" {
+			t.Fatal("review cursor changed")
+		}
+	}
+	for _, req := range []PullRequestGraphQLRequest{{Owner: "other", Repository: "app"}, {Owner: "example", Repository: "other"}, {Owner: "example", Repository: "app", Number: 5, After: "bad"}, {Owner: "example", Repository: "app", After: "invalid\n"}} {
+		if _, err = c.PullRequestGraphQL(context.Background(), req); code(err) != "GH_SCOPE_DENIED" {
+			t.Fatal("out-of-scope PR request accepted")
+		}
+	}
+}
