@@ -6,8 +6,10 @@ import (
 	"strings"
 )
 
-// A resource job owns its transaction, validation and checkpoint. The
-// coordinator reports its outcome; it does not make an unsafe job atomic.
+// A resource job owns its transaction, validation and checkpoint. Success
+// means the resource meets its completeness contract; a committed partial
+// observation is not a successful resource. The coordinator reports the job's
+// outcome; it does not make an unsafe job atomic or verify completeness.
 type resourceSyncJob struct {
 	ID  string
 	Run func(context.Context) resourceSyncState
