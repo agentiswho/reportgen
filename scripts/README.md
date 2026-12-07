@@ -20,7 +20,7 @@ Tool choice: upstream [Gitleaks](https://github.com/gitleaks/gitleaks) states th
 
 ## Privacy-pattern checks
 
-`privacy_scan.py` complements secret detection with personal home/mount paths, non-approved email domains, credential-bearing URLs, restricted runtime/key filenames, and inspectability checks. It examines HTML/URL/common Unicode and JSON escape forms without printing matches. Approved synthetic example domains, `.invalid` domains and GitHub noreply metadata are permitted; placeholder home paths containing `<local-user>` stay usable in operating documentation.
+`privacy_scan.py` complements secret detection with personal home/mount paths, non-approved email domains, credential-bearing URLs, restricted runtime/key filenames, and inspectability checks. It examines HTML/URL/common Unicode and JSON escape forms without printing matches. Approved synthetic example domains, `.invalid` domains, GitHub users' noreply metadata and the exact public service identity noreply@github.com are permitted; other addresses at `github.com` are not exempt. Placeholder home paths containing `<local-user>` stay usable in operating documentation.
 
 ```sh
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_*scan.py'

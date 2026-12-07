@@ -32,6 +32,16 @@ class PrivacyScanTests(unittest.TestCase):
         self.assertIn("CREDENTIAL_URL", privacy_scan.inspect_text(("https://" + "synthetic-user:synthetic-password@host.invalid").encode()))
         self.assertEqual(privacy_scan.inspect_text(b"123+synthetic@users.noreply.github.com"), set())
 
+    def test_only_exact_public_github_service_identity_is_allowed(self):
+        self.assertEqual(privacy_scan.inspect_text(b"GitHub <noreply@github.com>"), set())
+        self.assertIn("UNAPPROVED_EMAIL", privacy_scan.inspect_text(("synthetic-staff@" + "github.com").encode()))
+        for prefix in ["+", "-", "%", "!", "#", "$", "&", "'", "*", "/", "=", "?", "^", "`", "{", "|", "}", "~", "π", "\u0301", "\u2211", "\U0001f4bc", "\u200d"]:
+            self.assertIn("UNAPPROVED_EMAIL", privacy_scan.inspect_text((prefix + "noreply@github.com").encode()))
+        for suffix in ["\u0301", "\u2211", "\U0001f4bc", "\u200d", ".synthetic.test"]:
+            self.assertIn("UNAPPROVED_EMAIL", privacy_scan.inspect_text(("noreply@github.com" + suffix).encode()))
+        quoted = '"noreply"@' + "github.com"
+        self.assertIn("UNAPPROVED_EMAIL", privacy_scan.inspect_text(quoted.encode()))
+
     def test_unknown_binary_and_sensitive_filenames_are_blocked(self):
         self.assertIn("UNINSPECTABLE_CONTENT", privacy_scan.inspect_text(b"\xff\0synthetic"))
         for name in [".agents/private/session.json", ".codex/local/config.json", ".env.production", "example.key"]:

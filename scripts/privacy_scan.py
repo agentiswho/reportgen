@@ -16,7 +16,8 @@ from security_scan import SafeArgumentParser
 MAX_BYTES = 10 * 1024 * 1024
 MAX_TOTAL_BYTES = 100 * 1024 * 1024
 HOME_PATH = re.compile(r'''(?:/(?:Users|home|Volumes|mnt)/[^\s/\\<>"`]+|[A-Za-z]:\\Users\\[^\s/\\<>"`]+)''')
-EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
+EMAIL = re.compile(r'''(?<![\w.!#$%&'*+/=?^_`{|}~-])(?:[\w.!#$%&'*+/=?^_`{|}~-]+|"(?:[^"\\\r\n]|\\.)+")@([A-Za-z0-9.-]+\.[A-Za-z]{2,})(?![\w-])''')
+PUBLIC_SERVICE_EMAILS = {"noreply@github.com"}
 CREDENTIAL_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s/:@<>]+:[^\s/@<>]+@")
 PRIVATE_PATHS = {"local", "runtime", "sessions", "cache", "transcripts", "private"}
 ARTIFACT_SUFFIXES = {".pdf", ".zip", ".tar", ".gz", ".bz2", ".xz", ".7z", ".rar", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".tiff", ".bmp", ".ico", ".svg", ".sqlite", ".db", ".xlsx", ".pptx", ".docx", ".woff", ".woff2"}
@@ -45,13 +46,19 @@ def inspect_text(data):
             variants.add(re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m[1], 16)), value))
     findings = set()
     for value in variants:
+        # Compare the complete surrounding token even when the email regex skips
+        # combining marks, symbols or other uncommon Unicode local-part bytes.
+        for token in re.finditer(r'''[^\s<>()\[\]:;,"]+''', value):
+            address = token[0].lower()
+            if address not in PUBLIC_SERVICE_EMAILS and any(service in address for service in PUBLIC_SERVICE_EMAILS):
+                findings.add("UNAPPROVED_EMAIL")
         if HOME_PATH.search(value):
             findings.add("PERSONAL_PATH")
         if CREDENTIAL_URL.search(value):
             findings.add("CREDENTIAL_URL")
         for match in EMAIL.finditer(value):
             domain = match[1].lower()
-            if domain != "users.noreply.github.com" and domain not in {"example.com", "example.net", "example.org"} and not domain.endswith(".invalid"):
+            if match[0].lower() not in PUBLIC_SERVICE_EMAILS and domain != "users.noreply.github.com" and domain not in {"example.com", "example.net", "example.org"} and not domain.endswith(".invalid"):
                 findings.add("UNAPPROVED_EMAIL")
     return findings
 
