@@ -38,7 +38,7 @@ func mergeIssueDelta(base issues.Snapshot, delta issues.Delta) (issues.Snapshot,
 		return issues.Snapshot{}, failure("SOURCE_SCOPE_MISMATCH")
 	}
 	if prior.TypeCapability != incoming.TypeCapability {
-		return issues.Snapshot{}, failure("SOURCE_INCONSISTENT")
+		return issues.Snapshot{}, failure("RECONCILIATION_REQUIRED")
 	}
 	if independentMetadataChanged(prior.Issues, incoming.Issues) {
 		return issues.Snapshot{}, failure("RECONCILIATION_REQUIRED")
@@ -166,6 +166,110 @@ func issueComparableTimes(item issues.Issue) issues.Issue {
 		closed, _ := time.Parse(time.RFC3339Nano, *item.ClosedAt)
 		v := closed.UTC().Format(time.RFC3339Nano)
 		item.ClosedAt = &v
+	}
+	return item
+}
+
+// validateFullIssueObservation does not infer deletion from a non-atomic full
+// scan. It also refuses older issue versions and conflicting issue facts with
+// equal timestamps. Independently changing reference details are compared
+// within the full observation by canonicalIssues, not ordered by Issue time.
+func validateFullIssueObservation(base, observed issues.Snapshot, includeBodies bool) (issues.Snapshot, error) {
+	prior, _, err := canonicalIssues(base)
+	if err != nil {
+		return issues.Snapshot{}, err
+	}
+	current, _, err := canonicalIssues(observed)
+	if err != nil {
+		return issues.Snapshot{}, err
+	}
+	if prior.Repository.ID != current.Repository.ID || !strings.EqualFold(prior.Repository.Owner, current.Repository.Owner) || !strings.EqualFold(prior.Repository.Name, current.Repository.Name) {
+		return issues.Snapshot{}, failure("SOURCE_SCOPE_MISMATCH")
+	}
+	// A complete observation can fill type data that was previously unavailable;
+	// a loss of access cannot silently replace previously observed data.
+	typeEnrichment := (prior.TypeCapability == "permission_denied" || prior.TypeCapability == "unsupported" || prior.TypeCapability == "unknown") && current.TypeCapability == "supported"
+	if prior.TypeCapability != current.TypeCapability && !typeEnrichment {
+		return issues.Snapshot{}, failure("RECONCILIATION_REQUIRED")
+	}
+	byID := make(map[string]issues.Issue, len(current.Issues))
+	for _, item := range current.Issues {
+		if _, _, ok := issueCreationAndUpdate(item); !ok {
+			return issues.Snapshot{}, failure("SOURCE_INCONSISTENT")
+		}
+		byID[item.ID] = item
+	}
+	for _, old := range prior.Issues {
+		next, ok := byID[old.ID]
+		if !ok {
+			return issues.Snapshot{}, failure("RECONCILIATION_REQUIRED")
+		}
+		created, updated, good := issueCreationAndUpdate(old)
+		newCreated, newUpdated, newGood := issueCreationAndUpdate(next)
+		if !good || !newGood || old.Number != next.Number || !created.Equal(newCreated) {
+			return issues.Snapshot{}, failure("SOURCE_INCONSISTENT")
+		}
+		if newUpdated.Before(updated) {
+			return issues.Snapshot{}, failure("RECONCILIATION_REQUIRED")
+		}
+		// Legacy unknown-capability snapshots can still contain known types.
+		// A later unavailable type is not evidence that the known type was removed.
+		if typeEnrichment && old.Type != nil && next.Type == nil {
+			return issues.Snapshot{}, failure("RECONCILIATION_REQUIRED")
+		}
+		if newUpdated.Equal(updated) {
+			oldComparable := issueWithoutReferenceDetails(issueComparableTimes(old))
+			newComparable := issueWithoutReferenceDetails(issueComparableTimes(next))
+			// MappedType is derived from the current configuration; save checks it
+			// against that configuration before any data is committed.
+			oldComparable.MappedType, newComparable.MappedType = nil, nil
+			if typeEnrichment && old.Type == nil {
+				oldComparable.Type, newComparable.Type = nil, nil
+				oldComparable.TypeStatus, newComparable.TypeStatus = "", ""
+			}
+			// A nil body is an unavailable field, not evidence of an empty body.
+			// A full observation can add it or omit it when collection is disabled.
+			if !includeBodies || oldComparable.Body == nil && newComparable.Body != nil {
+				oldComparable.Body = nil
+				newComparable.Body = nil
+			}
+			a, e1 := json.Marshal(oldComparable)
+			b, e2 := json.Marshal(newComparable)
+			if e1 != nil || e2 != nil || string(a) != string(b) {
+				return issues.Snapshot{}, failure("RECONCILIATION_REQUIRED")
+			}
+		}
+	}
+	return current, nil
+}
+
+func issueWithoutReferenceDetails(item issues.Issue) issues.Issue {
+	item.Labels = append([]issues.Label(nil), item.Labels...)
+	if item.Labels == nil {
+		item.Labels = []issues.Label{}
+	}
+	for i := range item.Labels {
+		item.Labels[i].Name = ""
+		item.Labels[i].Color = ""
+	}
+	item.Assignees = append([]issues.Assignee(nil), item.Assignees...)
+	if item.Assignees == nil {
+		item.Assignees = []issues.Assignee{}
+	}
+	for i := range item.Assignees {
+		item.Assignees[i].Login = ""
+	}
+	if item.Type != nil {
+		value := *item.Type
+		value.Name = ""
+		item.Type = &value
+	}
+	if item.Milestone != nil {
+		value := *item.Milestone
+		value.Title = ""
+		value.OpenIssues = nil
+		value.ClosedIssues = nil
+		item.Milestone = &value
 	}
 	return item
 }

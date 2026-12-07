@@ -155,16 +155,27 @@ func (s *issueStore) allowed(repo issues.Repository) bool {
 func (s *issueStore) checkScope(ctx context.Context, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }) error {
-	var id, scope string
+	expected, err := json.Marshal(s.scope)
+	if err != nil {
+		return failure("WORKSPACE_SCOPE_MISMATCH")
+	}
+	var id, scope sql.NullString
 	var principal sql.NullString
-	if err := q.QueryRowContext(ctx, "SELECT w.id,s.scope_json,s.principal_id FROM workspace w JOIN source_scope s ON s.workspace_id=w.id").Scan(&id, &scope, &principal); err != nil {
+	var invalidPrincipal int
+	if err := q.QueryRowContext(ctx, `SELECT CASE WHEN typeof(w.id)='text' AND length(CAST(w.id AS BLOB))=32 THEN w.id END,
+ CASE WHEN typeof(s.scope_json)='text' AND length(CAST(s.scope_json AS BLOB))=? THEN s.scope_json END,
+ CASE WHEN typeof(s.principal_id)='text' AND length(CAST(s.principal_id AS BLOB))<=19 THEN s.principal_id END,
+ CASE WHEN s.principal_id IS NOT NULL AND (typeof(s.principal_id)!='text' OR length(CAST(s.principal_id AS BLOB))>19) THEN 1 ELSE 0 END
+ FROM workspace w JOIN source_scope s ON s.workspace_id=w.id`, len(expected)).Scan(&id, &scope, &principal, &invalidPrincipal); err != nil {
 		return failure("DATABASE_ERROR")
 	}
-	if id != s.id {
+	if !id.Valid || invalidPrincipal != 0 {
+		return failure("DATABASE_ERROR")
+	}
+	if id.String != s.id {
 		return failure("WORKSPACE_ID_MISMATCH")
 	}
-	expected, err := json.Marshal(s.scope)
-	if err != nil || scope != string(expected) {
+	if !scope.Valid || scope.String != string(expected) {
 		return failure("WORKSPACE_SCOPE_MISMATCH")
 	}
 	if s.observed != nil && principal.Valid && principal.String != *s.observed {
@@ -381,7 +392,9 @@ func QueryIssues(ctx context.Context, opts Options, repo, snapshot string, limit
 	if err = s.checkScope(ctx, s.db.db); err != nil {
 		return IssueDataset{}, err
 	}
-	out := IssueDataset{SchemaVersion: 1, Dataset: "issues", Source: IssueSource{Provider: "github", Host: s.scope.Host}, WorkspaceID: s.id, Status: "complete", Items: []issues.Issue{}}
+	// Neither existing full collectors nor incremental sync can prove an atomic
+	// repository view. Keep all retained observations fail-closed as partial.
+	out := IssueDataset{SchemaVersion: 1, Dataset: "issues", Source: IssueSource{Provider: "github", Host: s.scope.Host}, WorkspaceID: s.id, Status: "partial", Items: []issues.Issue{}}
 	query := `SELECT sn.id,sn.repository_id,sn.owner,sn.repository_name,sn.type_capability,sn.created_at FROM issue_snapshots sn JOIN issue_observations o ON o.snapshot_id=sn.id WHERE sn.owner=? AND sn.repository_name=?`
 	args := []any{s.scope.Owner, strings.ToLower(repo)}
 	if snapshot != "" {

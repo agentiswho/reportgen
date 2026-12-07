@@ -131,7 +131,7 @@ func main(){
 	if err := json.Unmarshal(out, &data); err != nil {
 		t.Fatal(err)
 	}
-	if data.Returned != 1 || !data.HasMore || data.Items[0].Number != 10 || data.Status != "complete" || bytes.Contains(out, []byte("body")) {
+	if data.Returned != 1 || !data.HasMore || data.Items[0].Number != 10 || data.Status != "partial" || bytes.Contains(out, []byte("body")) {
 		t.Fatal("offline bounded query did not preserve snapshot")
 	}
 }
