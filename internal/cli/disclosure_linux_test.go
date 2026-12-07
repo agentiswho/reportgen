@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -102,5 +103,81 @@ func TestCLIUsesPolicyFilteredRepositoryQuery(t *testing.T) {
 	code = Execute(ctx, []string{"query", "repositories", "--workspace", dir, "--format", "json"}, &out, &errout)
 	if code == 0 || out.Len() != 0 || !strings.Contains(errout.String(), "POLICY_VISIBILITY_UNKNOWN") {
 		t.Fatal("stale visibility was not reported")
+	}
+}
+
+func TestCLICollectsWithConfiguredPolicyAndQueriesOffline(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	src := filepath.Join(bin, "fake.go")
+	fake := `package main
+import("fmt";"os";"strings")
+func main(){if len(os.Args)>1&&os.Args[1]=="--version"{fmt.Println("gh version 2.106.1 (synthetic)");return};if len(os.Args)<3{os.Exit(1)};if strings.HasSuffix(os.Args[2],"/user"){fmt.Print("HTTP/1.1 200 OK\r\n\r\n{\"id\":100}");return};fmt.Print("HTTP/1.1 200 OK\r\n\r\n"+` + "`" + `{"data":{"viewer":{"databaseId":100},"repository":{"databaseId":101,"name":"app","nameWithOwner":"example/app","owner":{"login":"example"},"issues":{"nodes":[{"databaseId":1,"number":10,"title":"Visible","state":"OPEN","stateReason":null,"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z","closedAt":null,"issueType":null,"milestone":null,"labels":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}},"assignees":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}` + "`" + `)}
+`
+	if err := os.WriteFile(src, []byte(fake), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("go", "build", "-buildmode=exe", "-trimpath", "-o", filepath.Join(bin, "gh"), src)
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOPROXY=off")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("fake build failed: %v %s", err, output)
+	}
+	if err := os.Chmod(filepath.Join(bin, "gh"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	t.Setenv("GH_CONFIG_DIR", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	ctx := context.Background()
+	if _, err := workspace.Initialize(ctx, workspace.Options{Path: dir, Owner: "example", OwnerType: "organization", Repositories: []string{"app"}}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "reportgen.yaml")
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = file.WriteString("\nsecurity:\n  disclosure:\n    audiences:\n      internal:\n        collect:\n          allowed: true\n          private_repositories: true\n        query:\n          allowed: true\n          private_repositories: true\n          fields:\n            full: [issue.id, issue.title, repository.name]\n")
+	file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, errout bytes.Buffer
+	code := Execute(ctx, []string{"collect", "--workspace", dir, "--repo", "app", "--format", "json"}, &out, &errout)
+	if code != 0 {
+		t.Fatalf("authorized collect failed: %d %s", code, errout.String())
+	}
+	var receipt map[string]any
+	if json.Unmarshal(out.Bytes(), &receipt) != nil || len(receipt) != 1 || receipt["status"] != "complete" {
+		t.Fatal("collection receipt disclosed metadata")
+	}
+	t.Setenv("PATH", t.TempDir())
+	out.Reset()
+	errout.Reset()
+	code = Execute(ctx, []string{"query", "issues", "--workspace", dir, "--repo", "app", "--format", "json"}, &out, &errout)
+	if code != 0 {
+		t.Fatalf("offline policy query failed: %d", code)
+	}
+	var result workspace.PolicyIssueDataset
+	if json.Unmarshal(out.Bytes(), &result) != nil || len(result.Items) != 1 || result.Items[0].Title == nil || *result.Items[0].Title != "Visible" {
+		t.Fatal("collected snapshot was not queryable offline")
+	}
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents = []byte(strings.Replace(string(contents), "collect:\n          allowed: true", "collect:\n          allowed: false", 1))
+	if err = os.WriteFile(path, contents, 0600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errout.Reset()
+	code = Execute(ctx, []string{"collect", "--workspace", dir, "--repo", "app", "--format", "json"}, &out, &errout)
+	if code == 0 || out.Len() != 0 || !strings.Contains(errout.String(), "POLICY_DENIED") {
+		t.Fatal("denied collect reached source or emitted data")
 	}
 }

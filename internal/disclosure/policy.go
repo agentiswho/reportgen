@@ -15,6 +15,7 @@ type Operation string
 
 const (
 	Query               Operation = "query"
+	Collect             Operation = "collect"
 	AgentContext        Operation = "agent_context"
 	Export              Operation = "export"
 	ExternalPublication Operation = "external_publication"
@@ -40,7 +41,7 @@ const (
 	RepositoryArchived   Field = "repository.archived"
 )
 
-var operations = []Operation{Query, AgentContext, Export, ExternalPublication}
+var operations = []Operation{Query, Collect, AgentContext, Export, ExternalPublication}
 var audiences = []string{"internal", "client", "public"}
 var details = []string{"summary", "standard", "full"}
 var fields = []Field{IssueID, IssueNumber, IssueState, IssueCreatedAt, IssueUpdatedAt, IssueTitle, IssueLabels, IssueAssignees, IssueBody, RepositoryID, RepositoryName, RepositoryOwner, RepositoryURL, RepositoryVisibility, RepositoryArchived}

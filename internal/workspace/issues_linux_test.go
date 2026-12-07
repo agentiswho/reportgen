@@ -40,7 +40,7 @@ func TestIssueSnapshotsPreserveHistoricalRelations(t *testing.T) {
 	if err != nil || firstRead.ObservedAt != observed.Format(time.RFC3339Nano) {
 		t.Fatal("pinned observation time changed")
 	}
-	if repeat.SnapshotID != first.SnapshotID || !repeat.Reused {
+	if repeat.SnapshotID != first.SnapshotID || (repeat.Reused == nil || !*repeat.Reused) {
 		t.Fatal("unchanged input created duplicate snapshot content")
 	}
 	changed, err := SaveIssues(ctx, opts, issueSnapshot("new"), observed.Add(2*time.Minute))
@@ -263,7 +263,7 @@ func TestConfiguredDisclosureBlocksUnfilteredDataOperations(t *testing.T) {
 	if got, err := QueryRepositories(ctx, Options{Path: dir}, "", 10); Code(err) != "DISCLOSURE_ENFORCEMENT_UNAVAILABLE" || len(got.Repositories) != 0 {
 		t.Fatal("configured policy was bypassed by repository query")
 	}
-	if _, err = IssueCollectionSettings(ctx, opts, "app"); Code(err) != "DISCLOSURE_ENFORCEMENT_UNAVAILABLE" {
+	if _, err = IssueCollectionSettings(ctx, opts, "app"); Code(err) != "POLICY_DENIED" {
 		t.Fatal("collection could run without policy enforcement")
 	}
 	called := false

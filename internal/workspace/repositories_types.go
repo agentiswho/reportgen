@@ -7,8 +7,9 @@ type RepositorySettings struct {
 	Include, Exclude                             []string
 }
 type RepositoryCollectionInfo struct {
-	RunID string `json:"run_id"`
-	Count int    `json:"count"`
+	RunID  string `json:"run_id,omitempty"`
+	Count  *int   `json:"count,omitempty"`
+	Status string `json:"status,omitempty"`
 }
 type RepositoryDataset struct {
 	SchemaVersion int                       `json:"schema_version"`

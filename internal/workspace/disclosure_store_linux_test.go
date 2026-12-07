@@ -43,7 +43,7 @@ func TestPolicyIssueQueryBindsSourceAndOmitsDeniedFields(t *testing.T) {
 	}
 	lastTime := firstTime.Add(2 * time.Hour)
 	repeated, err := SaveIssues(ctx, opts, source, lastTime)
-	if err != nil || !repeated.Reused || repeated.SnapshotID != saved.SnapshotID {
+	if err != nil || (repeated.Reused == nil || !*repeated.Reused) || repeated.SnapshotID != saved.SnapshotID {
 		t.Fatal("repeat observation was not retained")
 	}
 	base, err := os.ReadFile(path)

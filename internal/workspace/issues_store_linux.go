@@ -78,6 +78,9 @@ func openPolicyIssueStore(ctx context.Context, opts Options, write, allowRecover
 		// Unfiltered data operations must not ignore an explicit policy.
 		return nil, failure("DISCLOSURE_ENFORCEMENT_UNAVAILABLE")
 	}
+	if s.disclosureConfigured {
+		allowRecovery = false
+	}
 	var timeout time.Duration
 	s.scope, timeout, e = makeScope(config.Config)
 	if e != nil {
@@ -193,11 +196,17 @@ func SaveIssues(ctx context.Context, opts Options, source issues.Snapshot, obser
 	if observedAt.IsZero() {
 		return CollectionInfo{}, failure("SOURCE_INVALID")
 	}
-	s, err := openIssueStore(ctx, opts, true)
+	s, err := openPolicyIssueStore(ctx, opts, true, true, true)
 	if err != nil {
 		return CollectionInfo{}, err
 	}
 	defer s.close()
+	if err = s.authorizeLocalCollection(true); err != nil {
+		return CollectionInfo{}, err
+	}
+	if err = s.checkScope(ctx, s.db.db); err != nil {
+		return CollectionInfo{}, err
+	}
 	if !s.allowed(canonical.Repository) {
 		return CollectionInfo{}, failure("WORKSPACE_SCOPE_MISMATCH")
 	}
@@ -223,6 +232,9 @@ func SaveIssues(ctx context.Context, opts Options, source issues.Snapshot, obser
 	}
 	defer tx.Rollback()
 	if err = s.checkScope(ctx, tx); err != nil {
+		return CollectionInfo{}, err
+	}
+	if err = s.authorizeLocalCollection(true); err != nil {
 		return CollectionInfo{}, err
 	}
 	if _, err = tx.ExecContext(ctx, "UPDATE source_scope SET principal_id=? WHERE workspace_id=? AND principal_id IS NULL", *s.observed, s.id); err != nil {
@@ -275,7 +287,10 @@ func SaveIssues(ctx context.Context, opts Options, source issues.Snapshot, obser
 	if err = tx.Commit(); err != nil {
 		return CollectionInfo{}, sqliteError(err)
 	}
-	return CollectionInfo{SnapshotID: snapshot, Reused: reused}, nil
+	if s.disclosureConfigured {
+		return CollectionInfo{Status: "complete"}, nil
+	}
+	return CollectionInfo{SnapshotID: snapshot, Reused: &reused}, nil
 }
 func saveIssue(ctx context.Context, tx *sql.Tx, snapshot, repo string, item issues.Issue) error {
 	if _, err := tx.ExecContext(ctx, "INSERT INTO issue_entities(id,repository_id,number) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING", item.ID, repo, item.Number); err != nil {
@@ -464,16 +479,19 @@ func QueryIssues(ctx context.Context, opts Options, repo, snapshot string, limit
 
 // IssueCollectionSettings validates the workspace and repository before any source request.
 func IssueCollectionSettings(ctx context.Context, opts Options, repo string) (IssueSettings, error) {
-	s, err := openIssueStore(ctx, opts, false)
+	s, err := openPolicyIssueStore(ctx, opts, false, true, true)
 	if err != nil {
 		return IssueSettings{}, err
 	}
 	defer s.close()
-	if !s.allowed(issues.Repository{Owner: s.scope.Owner, Name: repo}) {
-		return IssueSettings{}, failure("WORKSPACE_SCOPE_MISMATCH")
+	if err = s.authorizeLocalCollection(false); err != nil {
+		return IssueSettings{}, err
 	}
 	if err = s.checkScope(ctx, s.db.db); err != nil {
 		return IssueSettings{}, err
+	}
+	if !s.allowed(issues.Repository{Owner: s.scope.Owner, Name: repo}) {
+		return IssueSettings{}, failure("WORKSPACE_SCOPE_MISMATCH")
 	}
 	return IssueSettings{WorkspaceID: s.id, Host: s.scope.Host, Owner: s.scope.Owner, OwnerType: s.scope.OwnerType, Include: append([]string(nil), s.scope.Include...), Exclude: append([]string(nil), s.scope.Exclude...), IncludeBodies: s.bodyAllowed, TypeFallback: s.typeFallback}, nil
 }

@@ -409,7 +409,7 @@ var knownPathSegments = map[string]bool{
 	"project_contexts": true, "project_numbers": true, "default_brand": true, "mapping": true, "default_project_fields": true,
 	"project_overrides": true, "fields": true, "statuses": true, "backlog": true, "active": true, "review": true, "completed": true, "cancelled": true,
 	"analytics": true, "effort": true, "internal_unit": true, "display_unit": true, "branding": true, "default_profile": true, "profiles": true,
-	"security": true, "allow_external_paths": true, "allow_remote_assets": true, "include_private_comments": true, "disclosure": true, "require_external_approval": true, "audiences": true, "internal": true, "client": true, "public": true, "query": true, "agent_context": true, "export": true, "external_publication": true, "allowed": true, "private_repositories": true, "summary": true, "standard": true, "full": true,
+	"security": true, "allow_external_paths": true, "allow_remote_assets": true, "include_private_comments": true, "disclosure": true, "require_external_approval": true, "audiences": true, "internal": true, "client": true, "public": true, "query": true, "collect": true, "agent_context": true, "export": true, "external_publication": true, "allowed": true, "private_repositories": true, "summary": true, "standard": true, "full": true,
 	"collection": true, "issues": true, "pull_requests": true, "comments": true, "status": true, "priority": true, "story_points": true, "storage": true, "busy_timeout": true,
 	"estimated_hours": true, "allocated_hours": true, "actual_hours": true, "remaining_hours": true, "start_date": true, "target_date": true,
 	"actual_start": true, "actual_end": true, "iteration": true, "progress": true,
