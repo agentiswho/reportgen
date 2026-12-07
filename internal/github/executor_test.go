@@ -719,7 +719,15 @@ func TestIssueGraphQLUsesFixedQueryAndSafeVariables(t *testing.T) {
 	if json.Unmarshal(body, &doc) != nil || doc.Query != issuePageQuery || doc.Variables["after"] != "cursor+/=" || doc.Variables["includeBody"] != true {
 		t.Fatal("query or variables changed")
 	}
-	for _, request := range []IssueGraphQLRequest{{Owner: "other", Repository: "app"}, {Owner: "example", Repository: "app", After: "invalid\n"}, {Owner: "example", Repository: "app", Number: 1, IncludeBody: true}} {
+	_, err = c.IssueGraphQL(context.Background(), IssueGraphQLRequest{Owner: "example", Repository: "app", Since: "2026-01-02T00:00:00Z", ExcludeType: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err = os.ReadFile(bodyFile)
+	if err != nil || json.Unmarshal(body, &doc) != nil || doc.Query != strings.Replace(issueSincePageQuery, "issueType{id name}", "", 1) || doc.Variables["since"] != "2026-01-02T00:00:00Z" {
+		t.Fatal("incremental query or lower bound changed")
+	}
+	for _, request := range []IssueGraphQLRequest{{Owner: "other", Repository: "app"}, {Owner: "example", Repository: "app", After: "invalid\n"}, {Owner: "example", Repository: "app", Number: 1, IncludeBody: true}, {Owner: "example", Repository: "app", Number: 1, Since: "2026-01-02T00:00:00Z"}, {Owner: "example", Repository: "app", Since: "not-a-date"}, {Owner: "example", Repository: "app", Since: "2026-01-02T03:30:00+03:30"}} {
 		if _, err := c.IssueGraphQL(context.Background(), request); code(err) != "GH_SCOPE_DENIED" {
 			t.Fatal("invalid query accepted")
 		}

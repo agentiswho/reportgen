@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -15,6 +16,19 @@ import (
 type VerifiedSource interface {
 	Host() string
 	IssueGraphQL(context.Context, github.IssueGraphQLRequest) (github.Response, error)
+}
+
+// Delta is a bounded, non-atomic incremental observation, not a complete
+// repository snapshot or proof of deletion. A coordinator must merge it with
+// verified prior state and use a conservative run-start cutoff and overlap;
+// later reconciliation is still needed for changes missed during pagination.
+type Delta struct {
+	Repository     Repository
+	TypeCapability string
+	Since          string
+	Status         string
+	Consistency    string
+	Issues         []Issue
 }
 type graphPageInfo struct {
 	HasNext  *bool   `json:"hasNextPage"`
@@ -238,16 +252,36 @@ func relationCursor(p *graphPageInfo, seen map[string]bool) (string, error) {
 // CollectVerified verifies the viewer and repository in every response before
 // including data. GitHub pages are observations, not an atomic server snapshot.
 func CollectVerified(ctx context.Context, source VerifiedSource, scope Scope, principal string) (Snapshot, error) {
-	snapshot, err := collectVerified(ctx, source, scope, principal, "", "")
+	return collectWithFallback(ctx, source, scope, principal, "")
+}
+
+// CollectVerifiedSince reads each available page with a lower time bound.
+// Page membership can change during collection, so this is not an atomic
+// view or evidence that all changes or deletions have been observed.
+func CollectVerifiedSince(ctx context.Context, source VerifiedSource, scope Scope, principal string, since time.Time) (Delta, error) {
+	when := since.UTC()
+	if since.IsZero() || when.Year() < 1 || when.Year() > 9999 {
+		return Delta{}, fail("SCOPE_INVALID")
+	}
+	lower := when.Format(time.RFC3339Nano)
+	snapshot, err := collectWithFallback(ctx, source, scope, principal, lower)
+	if err != nil {
+		return Delta{}, err
+	}
+	return Delta{Repository: snapshot.Repository, TypeCapability: snapshot.TypeCapability, Since: lower, Status: "pages_complete", Consistency: "non_atomic", Issues: snapshot.Issues}, nil
+}
+
+func collectWithFallback(ctx context.Context, source VerifiedSource, scope Scope, principal, since string) (Snapshot, error) {
+	snapshot, err := collectVerified(ctx, source, scope, principal, "", "", since)
 	if problem, ok := err.(*Error); ok {
 		switch problem.Code {
 		case "SOURCE_ISSUE_TYPE_PERMISSION_DENIED":
-			return collectVerified(ctx, source, scope, principal, "permission_denied", snapshot.Repository.ID)
+			return collectVerified(ctx, source, scope, principal, "permission_denied", snapshot.Repository.ID, since)
 		}
 	}
 	return snapshot, err
 }
-func collectVerified(ctx context.Context, source VerifiedSource, scope Scope, principal, typeStatus, expectedRepoID string) (Snapshot, error) {
+func collectVerified(ctx context.Context, source VerifiedSource, scope Scope, principal, typeStatus, expectedRepoID, since string) (Snapshot, error) {
 	if source == nil || !validScope(scope) || !strings.EqualFold(source.Host(), scope.Host) {
 		return Snapshot{}, fail("SCOPE_INVALID")
 	}
@@ -265,7 +299,7 @@ func collectVerified(ctx context.Context, source VerifiedSource, scope Scope, pr
 	seenNumbers := map[int]string{}
 	total := 0
 	for page := 0; page < 10000; page++ {
-		repo, err := readGraph(ctx, source, github.IssueGraphQLRequest{Owner: scope.Owner, Repository: scope.Repository, After: after, IncludeBody: scope.IncludeBodies, ExcludeType: typeStatus != ""}, scope, principal, repoID)
+		repo, err := readGraph(ctx, source, github.IssueGraphQLRequest{Owner: scope.Owner, Repository: scope.Repository, After: after, Since: since, IncludeBody: scope.IncludeBodies, ExcludeType: typeStatus != ""}, scope, principal, repoID)
 		if err != nil {
 			if problem, ok := err.(*Error); ok && problem.Code == "SOURCE_ISSUE_TYPE_PERMISSION_DENIED" {
 				id, idErr := positiveID(repo.ID)
@@ -367,6 +401,13 @@ func collectVerified(ctx context.Context, source VerifiedSource, scope Scope, pr
 			normalized, err := normalizeIssue(item, scope.IncludeBodies)
 			if err != nil {
 				return Snapshot{}, err
+			}
+			if since != "" {
+				updated, e1 := time.Parse(time.RFC3339Nano, normalized.UpdatedAt)
+				lower, e2 := time.Parse(time.RFC3339Nano, since)
+				if e1 != nil || e2 != nil || updated.Before(lower) {
+					return Snapshot{}, fail("SOURCE_INCONSISTENT")
+				}
 			}
 			if typeStatus != "" {
 				normalized.Type = nil
