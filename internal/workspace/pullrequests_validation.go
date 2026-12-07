@@ -25,11 +25,11 @@ func canonicalPullRequests(source pullrequests.Snapshot) (pullrequests.Snapshot,
 	if !validIssueID(source.Repository.ID) || !issueOwnerName.MatchString(source.Repository.Owner) || !issueRepoName.MatchString(source.Repository.Name) || source.Repository.Name == "." || source.Repository.Name == ".." || source.PullRequests == nil || len(source.PullRequests) > 100000 {
 		return pullrequests.Snapshot{}, nil, failure("SOURCE_INVALID")
 	}
-	prs, numbers, reviews, requests := map[string]bool{}, map[int]bool{}, map[string]bool{}, map[string]bool{}
+	prs, numbers, reviews, requests, events := map[string]bool{}, map[int]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	labelDefinitions, assigneeDefinitions := map[string]string{}, map[string]string{}
 	size := int64(0)
 	for _, item := range source.PullRequests {
-		if !validOpaqueID(item.ID, "pr:") || item.Number <= 0 || prs[item.ID] || numbers[item.Number] || !validText(item.Title, 4096) || !validText(item.BaseBranch, 1024) || !validText(item.HeadBranch, 1024) || !validIssueTime(item.CreatedAt) || !validIssueTime(item.UpdatedAt) || item.ClosedAt != nil && !validIssueTime(*item.ClosedAt) || item.MergedAt != nil && !validIssueTime(*item.MergedAt) || item.Labels == nil || item.Assignees == nil || item.Reviews == nil || item.ReviewRequests == nil || item.ClosingIssues == nil || len(item.Labels) > 10000 || len(item.Assignees) > 10000 || len(item.Reviews) > 10000 || len(item.ReviewRequests) > 10000 {
+		if !validOpaqueID(item.ID, "pr:") || item.Number <= 0 || prs[item.ID] || numbers[item.Number] || !validText(item.Title, 4096) || !validText(item.BaseBranch, 1024) || !validText(item.HeadBranch, 1024) || !validIssueTime(item.CreatedAt) || !validIssueTime(item.UpdatedAt) || item.ClosedAt != nil && !validIssueTime(*item.ClosedAt) || item.MergedAt != nil && !validIssueTime(*item.MergedAt) || item.Labels == nil || item.Assignees == nil || item.Reviews == nil || item.ReviewRequests == nil || item.ReviewRequestEvents == nil || item.ReviewRequestHistoryStatus != "collected" || item.ClosingIssues == nil || len(item.Labels) > 10000 || len(item.Assignees) > 10000 || len(item.Reviews) > 10000 || len(item.ReviewRequests) > 10000 || len(item.ReviewRequestEvents) > 10000 {
 			return pullrequests.Snapshot{}, nil, failure("SOURCE_INVALID")
 		}
 		if item.State != "open" && item.State != "closed" && item.State != "merged" || item.State == "open" && (item.ClosedAt != nil || item.MergedAt != nil) || item.State == "closed" && (item.ClosedAt == nil || item.MergedAt != nil) || item.State == "merged" && (item.ClosedAt == nil || item.MergedAt == nil) {
@@ -104,10 +104,24 @@ func canonicalPullRequests(source pullrequests.Snapshot) (pullrequests.Snapshot,
 			if !validOpaqueID(r.ID, "request:") || requests[r.ID] || r.RequestedAt != nil || r.TimeStatus != "not_collected" {
 				return pullrequests.Snapshot{}, nil, failure("SOURCE_INVALID")
 			}
-			if r.Reviewer != nil && (!validOpaqueID(r.Reviewer.ID, "node:") || !validText(r.Reviewer.Type, 64) || !validText(r.Reviewer.Name, 256)) {
+			if r.Reviewer != nil && (!validOpaqueID(r.Reviewer.ID, "node:") || !validReviewerType(r.Reviewer.Type) || !validText(r.Reviewer.Name, 256)) {
 				return pullrequests.Snapshot{}, nil, failure("SOURCE_INVALID")
 			}
 			requests[r.ID] = true
+			size += 512
+		}
+		for _, event := range item.ReviewRequestEvents {
+			if !validOpaqueID(event.ID, "request-event:") || events[event.ID] || !validIssueTime(event.CreatedAt) || event.Action != "requested" && event.Action != "removed" {
+				return pullrequests.Snapshot{}, nil, failure("SOURCE_INVALID")
+			}
+			if event.Reviewer != nil && (!validOpaqueID(event.Reviewer.ID, "node:") || !validReviewerType(event.Reviewer.Type) || !validText(event.Reviewer.Name, 256)) {
+				return pullrequests.Snapshot{}, nil, failure("SOURCE_INVALID")
+			}
+			eventTime, _ := time.Parse(time.RFC3339Nano, event.CreatedAt)
+			if eventTime.Before(created) {
+				return pullrequests.Snapshot{}, nil, failure("SOURCE_INCONSISTENT")
+			}
+			events[event.ID] = true
 			size += 512
 		}
 		if size > 64<<20 {
@@ -127,6 +141,7 @@ func canonicalPullRequests(source pullrequests.Snapshot) (pullrequests.Snapshot,
 	sort.Slice(result.PullRequests, func(i, j int) bool { return result.PullRequests[i].Number < result.PullRequests[j].Number })
 	for i := range result.PullRequests {
 		p := &result.PullRequests[i]
+		sort.Slice(p.ReviewRequestEvents, func(i, j int) bool { return p.ReviewRequestEvents[i].ID < p.ReviewRequestEvents[j].ID })
 		sort.Slice(p.Labels, func(i, j int) bool { return p.Labels[i].ID < p.Labels[j].ID })
 		sort.Slice(p.Assignees, func(i, j int) bool { return p.Assignees[i].ID < p.Assignees[j].ID })
 		sort.Slice(p.Reviews, func(i, j int) bool { return p.Reviews[i].ID < p.Reviews[j].ID })
@@ -137,4 +152,12 @@ func canonicalPullRequests(source pullrequests.Snapshot) (pullrequests.Snapshot,
 		return pullrequests.Snapshot{}, nil, failure("SOURCE_LIMIT")
 	}
 	return result, encoded, nil
+}
+
+func validReviewerType(s string) bool {
+	switch s {
+	case "User", "Bot", "Mannequin", "Team", "EnterpriseTeam":
+		return true
+	}
+	return false
 }

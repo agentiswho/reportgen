@@ -28,3 +28,17 @@ func pullRequestMigration() migration {
 		return nil
 	}}
 }
+
+func reviewRequestEventMigration() migration {
+	return migration{version: 5, apply: func(ctx context.Context, tx *sql.Tx) error {
+		for _, statement := range []string{
+			`CREATE TABLE pr_request_events (id TEXT PRIMARY KEY, pr_id TEXT NOT NULL REFERENCES pr_entities(id))`,
+			`CREATE TABLE pr_snapshot_request_events (snapshot_id TEXT NOT NULL, pr_id TEXT NOT NULL, event_id TEXT NOT NULL REFERENCES pr_request_events(id), action TEXT NOT NULL, created_at TEXT NOT NULL, reviewer_id TEXT, reviewer_type TEXT, reviewer_name TEXT, PRIMARY KEY(snapshot_id,pr_id,event_id), FOREIGN KEY(snapshot_id,pr_id) REFERENCES pr_snapshot_items(snapshot_id,pr_id))`,
+		} {
+			if _, err := tx.ExecContext(ctx, statement); err != nil {
+				return err
+			}
+		}
+		return nil
+	}}
+}

@@ -17,7 +17,7 @@
     "node_id": {"type": "string", "pattern": "^node:[A-Za-z0-9_+=/-]{1,256}$"},
     "date": {"type": "string", "format": "date-time"}, "nullable_date": {"type": ["string", "null"], "format": "date-time"},
     "pull_request": {"type": "object", "additionalProperties": false,
-      "required": ["id", "number", "title", "state", "draft", "review_decision", "review_decision_time_status", "base_branch", "head_branch", "created_at", "updated_at", "closed_at", "merged_at", "labels", "assignees", "reviews", "review_requests", "closing_issues", "closing_issues_status", "out_of_scope_closing_issues"],
+      "required": ["id", "number", "title", "state", "draft", "review_decision", "review_decision_time_status", "base_branch", "head_branch", "created_at", "updated_at", "closed_at", "merged_at", "labels", "assignees", "reviews", "review_requests", "review_request_events", "review_request_history_status", "closing_issues", "closing_issues_status", "out_of_scope_closing_issues"],
       "properties": {
         "id": {"type": "string", "pattern": "^pr:[A-Za-z0-9_+=/-]{1,256}$"}, "number": {"type": "integer", "minimum": 1}, "title": {"type": "string"}, "state": {"enum": ["open", "closed", "merged"]}, "draft": {"type": "boolean"},
         "review_decision": {"enum": [null, "APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED"]}, "review_decision_time_status": {"const": "not_collected"}, "base_branch": {"type": "string"}, "head_branch": {"type": "string"},
@@ -30,6 +30,11 @@
         }}},
         "review_requests": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["id", "reviewer", "requested_at", "time_status"], "properties": {
           "id": {"type": "string", "pattern": "^request:[A-Za-z0-9_+=/-]{1,256}$"}, "requested_at": {"type": "null"}, "time_status": {"const": "not_collected"},
+          "reviewer": {"oneOf": [{"type": "null"}, {"type": "object", "additionalProperties": false, "required": ["id", "type", "name"], "properties": {"id": {"$ref": "#/$defs/node_id"}, "type": {"type": "string"}, "name": {"type": "string"}}}]}
+        }}},
+        "review_request_history_status": {"enum": ["collected", "not_collected"]},
+        "review_request_events": {"type": "array", "maxItems": 10000, "items": {"type": "object", "additionalProperties": false, "required": ["id", "action", "created_at", "reviewer"], "properties": {
+          "id": {"type": "string", "pattern": "^request-event:[A-Za-z0-9_+=/-]{1,256}$"}, "action": {"enum": ["requested", "removed"]}, "created_at": {"$ref": "#/$defs/date"},
           "reviewer": {"oneOf": [{"type": "null"}, {"type": "object", "additionalProperties": false, "required": ["id", "type", "name"], "properties": {"id": {"$ref": "#/$defs/node_id"}, "type": {"type": "string"}, "name": {"type": "string"}}}]}
         }}},
         "closing_issues": {"type": "array", "maxItems": 0}, "closing_issues_status": {"const": "not_collected"}, "out_of_scope_closing_issues": {"type": "null"}

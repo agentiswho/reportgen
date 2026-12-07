@@ -28,8 +28,9 @@ func TestPullRequestPartialCollectionAndOfflineQuery(t *testing.T) {
 	empty := `{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}`
 	firstReview := `{"nodes":[{"id":"review_a","state":"CHANGES_REQUESTED","createdAt":"2026-01-01T00:00:00Z","submittedAt":"2026-01-01T01:00:00Z","author":{"login":"reviewer","__typename":"User"}}],"pageInfo":{"hasNextPage":true,"endCursor":"next-review"}}`
 	secondReview := `{"nodes":[{"id":"review_b","state":"APPROVED","createdAt":"2026-01-02T00:00:00Z","submittedAt":"2026-01-02T01:00:00Z","author":null}],"pageInfo":{"hasNextPage":false,"endCursor":null}}`
+	events := `{"nodes":[{"__typename":"ReviewRequestedEvent","id":"event_a","createdAt":"2026-01-01T01:00:00Z","requestedReviewer":null}],"pageInfo":{"hasNextPage":false,"endCursor":null}}`
 	relations := func(reviews string) string {
-		return `"labels":` + empty + `,"assignees":` + empty + `,"reviews":` + reviews + `,"reviewRequests":` + empty
+		return `"labels":` + empty + `,"assignees":` + empty + `,"reviews":` + reviews + `,"reviewRequests":` + empty + `,"timelineItems":` + events
 	}
 	pr := `{"id":"PR_node","number":10,"title":"Example","state":"OPEN","isDraft":true,"reviewDecision":null,"baseRefName":"main","headRefName":"feature","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z","closedAt":null,"mergedAt":null,` + relations(firstReview) + `}`
 	prefix := `{"data":{"viewer":{"databaseId":100},"repository":{"databaseId":101,"name":"app","nameWithOwner":"example/app","owner":{"login":"example"},`
@@ -105,7 +106,7 @@ func main(){
 		t.Fatalf("offline query failed: %v %s", err, errout)
 	}
 	var data workspace.PullRequestDataset
-	if json.Unmarshal(out, &data) != nil || data.Status != "partial" || len(data.Items) != 1 || len(data.Items[0].Reviews) != 2 || data.Items[0].ClosingIssuesStatus != "not_collected" {
+	if json.Unmarshal(out, &data) != nil || data.Status != "partial" || len(data.Items) != 1 || len(data.Items[0].Reviews) != 2 || len(data.Items[0].ReviewRequestEvents) != 1 || data.Items[0].ReviewRequestHistoryStatus != "collected" || data.Items[0].ClosingIssuesStatus != "not_collected" {
 		t.Fatal("review evidence or partial status was lost")
 	}
 	var schemaDoc, value any

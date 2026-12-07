@@ -105,6 +105,7 @@ func savePullRequest(ctx context.Context, tx *sql.Tx, snapshot, repo string, ite
 	core.Assignees = []issues.Assignee{}
 	core.Reviews = []pullrequests.Review{}
 	core.ReviewRequests = []pullrequests.ReviewRequest{}
+	core.ReviewRequestEvents = []pullrequests.ReviewRequestEvent{}
 	data, err := json.Marshal(core)
 	if err != nil {
 		return failure("SOURCE_INVALID")
@@ -163,6 +164,25 @@ func savePullRequest(ctx context.Context, tx *sql.Tx, snapshot, repo string, ite
 			id, typ, name = request.Reviewer.ID, request.Reviewer.Type, request.Reviewer.Name
 		}
 		if _, err = tx.ExecContext(ctx, "INSERT INTO pr_snapshot_requests(snapshot_id,pr_id,request_id,reviewer_id,reviewer_type,reviewer_name,requested_at,time_status) VALUES(?,?,?,?,?,?,?,?)", snapshot, item.ID, request.ID, id, typ, name, request.RequestedAt, request.TimeStatus); err != nil {
+			return sqliteError(err)
+		}
+	}
+	for _, event := range item.ReviewRequestEvents {
+		if _, err = tx.ExecContext(ctx, "INSERT INTO pr_request_events(id,pr_id) VALUES(?,?) ON CONFLICT(id) DO NOTHING", event.ID, item.ID); err != nil {
+			return sqliteError(err)
+		}
+		var owner string
+		if err = tx.QueryRowContext(ctx, "SELECT pr_id FROM pr_request_events WHERE id=?", event.ID).Scan(&owner); err != nil {
+			return sqliteError(err)
+		}
+		if owner != item.ID {
+			return failure("SOURCE_INCONSISTENT")
+		}
+		var id, typ, name any
+		if event.Reviewer != nil {
+			id, typ, name = event.Reviewer.ID, event.Reviewer.Type, event.Reviewer.Name
+		}
+		if _, err = tx.ExecContext(ctx, "INSERT INTO pr_snapshot_request_events(snapshot_id,pr_id,event_id,action,created_at,reviewer_id,reviewer_type,reviewer_name) VALUES(?,?,?,?,?,?,?,?)", snapshot, item.ID, event.ID, event.Action, event.CreatedAt, id, typ, name); err != nil {
 			return sqliteError(err)
 		}
 	}
@@ -226,6 +246,10 @@ func QueryPullRequests(ctx context.Context, opts Options, repo, snapshot string,
 		if len(data) > 1<<20 || json.Unmarshal([]byte(data), &item) != nil || item.ID != id || item.Number != number {
 			rows.Close()
 			return PullRequestDataset{}, failure("DATABASE_ERROR")
+		}
+		if item.ReviewRequestHistoryStatus == "" {
+			item.ReviewRequestHistoryStatus = "not_collected"
+			item.ReviewRequestEvents = []pullrequests.ReviewRequestEvent{}
 		}
 		out.Items = append(out.Items, item)
 	}
@@ -330,6 +354,32 @@ func QueryPullRequests(ctx context.Context, opts Options, repo, snapshot string,
 		if e != nil {
 			return PullRequestDataset{}, sqliteError(e)
 		}
+		events, e := s.db.db.QueryContext(ctx, "SELECT event_id,action,created_at,reviewer_id,reviewer_type,reviewer_name FROM pr_snapshot_request_events WHERE snapshot_id=? AND pr_id=? ORDER BY event_id", out.SnapshotID, item.ID)
+		if e != nil {
+			return PullRequestDataset{}, sqliteError(e)
+		}
+		for events.Next() {
+			var event pullrequests.ReviewRequestEvent
+			var id, typ, name sql.NullString
+			if e = events.Scan(&event.ID, &event.Action, &event.CreatedAt, &id, &typ, &name); e != nil {
+				events.Close()
+				return PullRequestDataset{}, sqliteError(e)
+			}
+			if id.Valid != typ.Valid || id.Valid != name.Valid {
+				events.Close()
+				return PullRequestDataset{}, failure("DATABASE_ERROR")
+			}
+			if id.Valid {
+				event.Reviewer = &pullrequests.Reviewer{ID: id.String, Type: typ.String, Name: name.String}
+			}
+			item.ReviewRequestEvents = append(item.ReviewRequestEvents, event)
+		}
+		e = events.Err()
+		events.Close()
+		if e != nil {
+			return PullRequestDataset{}, sqliteError(e)
+		}
+
 	}
 	out.Returned = len(out.Items)
 	return out, nil

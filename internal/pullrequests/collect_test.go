@@ -33,7 +33,7 @@ func fixturePR(relations string) string {
 	return `{"id":"PR_node","number":10,"title":"Example","state":"MERGED","isDraft":false,"reviewDecision":"APPROVED","baseRefName":"main","headRefName":"feature","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z","closedAt":"2026-01-02T00:00:00Z","mergedAt":"2026-01-02T00:00:00Z",` + relations + `}`
 }
 func relations(reviews string) string {
-	return `"labels":` + fixtureConnection(`[]`, false, "") + `,"assignees":` + fixtureConnection(`[]`, false, "") + `,"reviews":` + reviews + `,"reviewRequests":` + fixtureConnection(`[]`, false, "")
+	return `"labels":` + fixtureConnection(`[]`, false, "") + `,"assignees":` + fixtureConnection(`[]`, false, "") + `,"reviews":` + reviews + `,"reviewRequests":` + fixtureConnection(`[]`, false, "") + `,"timelineItems":` + fixtureConnection(`[]`, false, "")
 }
 func fixtureEnvelope(viewer, prBlock string) string {
 	return `{"viewer":{"databaseId":` + viewer + `},"repository":{"databaseId":101,"name":"app","nameWithOwner":"example/app","owner":{"login":"example"},` + prBlock + `}}`
@@ -66,7 +66,7 @@ func TestCollectRejectsChangedViewerOrMissingCursor(t *testing.T) {
 func TestReviewRequestsAndUncollectedClosingIssuesAreExplicit(t *testing.T) {
 	empty := fixtureConnection(`[]`, false, "")
 	requests := fixtureConnection(`[{"id":"request_a","requestedReviewer":{"__typename":"User","id":"user_a","login":"reviewer"}}]`, false, "")
-	rel := `"labels":` + empty + `,"assignees":` + empty + `,"reviews":` + empty + `,"reviewRequests":` + requests
+	rel := `"labels":` + empty + `,"assignees":` + empty + `,"reviews":` + empty + `,"reviewRequests":` + requests + `,"timelineItems":` + empty
 	source := &fakeSource{pages: []string{fixtureEnvelope("100", `"pullRequests":`+fixtureConnection(`[`+fixturePR(rel)+`]`, false, ""))}}
 	got, err := Collect(context.Background(), source, Scope{Host: "github.com", Owner: "example", Repository: "app", Include: []string{"app"}}, "100")
 	if err != nil || len(got.PullRequests) != 1 {
@@ -103,5 +103,42 @@ func TestReviewSubmittedBeforeCreationIsInconsistent(t *testing.T) {
 	source := &fakeSource{pages: []string{page}}
 	if _, err := Collect(context.Background(), source, Scope{Host: "github.com", Owner: "example", Repository: "app", Include: []string{"app"}}, "100"); err == nil {
 		t.Fatal("review submitted before creation accepted")
+	}
+}
+
+func TestRequestEventsPaginateAndReconcile(t *testing.T) {
+	empty := fixtureConnection(`[]`, false, "")
+	requests := fixtureConnection(`[{"id":"request_a","requestedReviewer":{"__typename":"User","id":"user_a","login":"reviewer"}}]`, false, "")
+	event1 := fixtureConnection(`[{"__typename":"ReviewRequestedEvent","id":"event_a","createdAt":"2026-01-01T01:00:00Z","requestedReviewer":{"__typename":"User","id":"user_a","login":"reviewer"}}]`, true, "next-events")
+	event2 := fixtureConnection(`[{"__typename":"ReviewRequestRemovedEvent","id":"event_b","createdAt":"2026-01-01T02:00:00Z","requestedReviewer":{"__typename":"User","id":"user_a","login":"reviewer"}},{"__typename":"ReviewRequestedEvent","id":"event_c","createdAt":"2026-01-01T03:00:00Z","requestedReviewer":{"__typename":"User","id":"user_a","login":"reviewer"}}]`, false, "")
+	rel := func(events string) string {
+		return `"labels":` + empty + `,"assignees":` + empty + `,"reviews":` + empty + `,"reviewRequests":` + requests + `,"timelineItems":` + events
+	}
+	first := fixtureEnvelope("100", `"pullRequests":`+fixtureConnection(`[`+fixturePR(rel(event1))+`]`, false, ""))
+	more := fixtureEnvelope("100", `"pullRequest":{"id":"PR_node","number":10,`+rel(event2)+`}`)
+	source := &fakeSource{pages: []string{first, more}}
+	got, err := Collect(context.Background(), source, Scope{Host: "github.com", Owner: "example", Repository: "app", Include: []string{"app"}}, "100")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr := got.PullRequests[0]
+	if source.calls[1].EventsAfter != "next-events" || len(pr.ReviewRequestEvents) != 3 || pr.ReviewRequests[0].TimeStatus != "not_collected" || pr.ReviewRequests[0].RequestedAt != nil {
+		t.Fatal("timeline evidence lost")
+	}
+	for _, page := range []string{strings.Replace(more, `"databaseId":100`, `"databaseId":102`, 1), strings.Replace(more, event2, strings.Replace(event2, `,"endCursor":null`, "", 1), 1)} {
+		src := &fakeSource{pages: []string{first, page}}
+		if _, err := Collect(context.Background(), src, Scope{Host: "github.com", Owner: "example", Repository: "app", Include: []string{"app"}}, "100"); err == nil {
+			t.Fatal("invalid event page accepted")
+		}
+	}
+}
+
+func TestRequestEventBeforePRFails(t *testing.T) {
+	empty := fixtureConnection(`[]`, false, "")
+	events := fixtureConnection(`[{"__typename":"ReviewRequestedEvent","id":"event_a","createdAt":"2025-01-01T00:00:00Z","requestedReviewer":null}]`, false, "")
+	rel := `"labels":` + empty + `,"assignees":` + empty + `,"reviews":` + empty + `,"reviewRequests":` + empty + `,"timelineItems":` + events
+	source := &fakeSource{pages: []string{fixtureEnvelope("100", `"pullRequests":`+fixtureConnection(`[`+fixturePR(rel)+`]`, false, ""))}}
+	if _, err := Collect(context.Background(), source, Scope{Host: "github.com", Owner: "example", Repository: "app", Include: []string{"app"}}, "100"); err == nil {
+		t.Fatal("event predating PR accepted")
 	}
 }

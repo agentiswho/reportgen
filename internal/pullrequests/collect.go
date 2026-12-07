@@ -45,6 +45,12 @@ type ReviewRequest struct {
 	RequestedAt *string   `json:"requested_at"`
 	TimeStatus  string    `json:"time_status"`
 }
+type ReviewRequestEvent struct {
+	ID        string    `json:"id"`
+	Action    string    `json:"action"`
+	CreatedAt string    `json:"created_at"`
+	Reviewer  *Reviewer `json:"reviewer"`
+}
 type IssueReference struct {
 	ID           string `json:"id"`
 	Number       int    `json:"number"`
@@ -53,26 +59,28 @@ type IssueReference struct {
 	Repository   string `json:"repository"`
 }
 type PullRequest struct {
-	ID                       string            `json:"id"`
-	Number                   int               `json:"number"`
-	Title                    string            `json:"title"`
-	State                    string            `json:"state"`
-	Draft                    bool              `json:"draft"`
-	ReviewDecision           *string           `json:"review_decision"`
-	ReviewDecisionTimeStatus string            `json:"review_decision_time_status"`
-	BaseBranch               string            `json:"base_branch"`
-	HeadBranch               string            `json:"head_branch"`
-	CreatedAt                string            `json:"created_at"`
-	UpdatedAt                string            `json:"updated_at"`
-	ClosedAt                 *string           `json:"closed_at"`
-	MergedAt                 *string           `json:"merged_at"`
-	Labels                   []issues.Label    `json:"labels"`
-	Assignees                []issues.Assignee `json:"assignees"`
-	Reviews                  []Review          `json:"reviews"`
-	ReviewRequests           []ReviewRequest   `json:"review_requests"`
-	ClosingIssues            []IssueReference  `json:"closing_issues"`
-	ClosingIssuesStatus      string            `json:"closing_issues_status"`
-	OutOfScopeClosingIssues  *int              `json:"out_of_scope_closing_issues"`
+	ID                         string               `json:"id"`
+	Number                     int                  `json:"number"`
+	Title                      string               `json:"title"`
+	State                      string               `json:"state"`
+	Draft                      bool                 `json:"draft"`
+	ReviewDecision             *string              `json:"review_decision"`
+	ReviewDecisionTimeStatus   string               `json:"review_decision_time_status"`
+	BaseBranch                 string               `json:"base_branch"`
+	HeadBranch                 string               `json:"head_branch"`
+	CreatedAt                  string               `json:"created_at"`
+	UpdatedAt                  string               `json:"updated_at"`
+	ClosedAt                   *string              `json:"closed_at"`
+	MergedAt                   *string              `json:"merged_at"`
+	Labels                     []issues.Label       `json:"labels"`
+	Assignees                  []issues.Assignee    `json:"assignees"`
+	Reviews                    []Review             `json:"reviews"`
+	ReviewRequests             []ReviewRequest      `json:"review_requests"`
+	ReviewRequestEvents        []ReviewRequestEvent `json:"review_request_events"`
+	ReviewRequestHistoryStatus string               `json:"review_request_history_status"`
+	ClosingIssues              []IssueReference     `json:"closing_issues"`
+	ClosingIssuesStatus        string               `json:"closing_issues_status"`
+	OutOfScopeClosingIssues    *int                 `json:"out_of_scope_closing_issues"`
 }
 type Snapshot struct {
 	Repository   issues.Repository `json:"repository"`
@@ -186,6 +194,7 @@ type rawPR struct {
 	Assignees    *connection `json:"assignees"`
 	Reviews      *connection `json:"reviews"`
 	Requests     *connection `json:"reviewRequests"`
+	Events       *connection `json:"timelineItems"`
 	coreComplete bool
 }
 
@@ -196,7 +205,7 @@ func (p *rawPR) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	*p = rawPR(v)
-	p.coreComplete = hasFields(data, "id", "number", "title", "state", "isDraft", "reviewDecision", "baseRefName", "headRefName", "createdAt", "updatedAt", "closedAt", "mergedAt", "labels", "assignees", "reviews", "reviewRequests")
+	p.coreComplete = hasFields(data, "id", "number", "title", "state", "isDraft", "reviewDecision", "baseRefName", "headRefName", "createdAt", "updatedAt", "closedAt", "mergedAt", "labels", "assignees", "reviews", "reviewRequests", "timelineItems")
 	return nil
 }
 
@@ -242,7 +251,7 @@ func fetch(ctx context.Context, source Source, request github.PullRequestGraphQL
 
 type accumulator struct {
 	item PullRequest
-	seen [4]map[string]bool
+	seen [5]map[string]bool
 }
 
 func newAccumulator(raw rawPR) (*accumulator, error) {
@@ -272,7 +281,7 @@ func newAccumulator(raw rawPR) (*accumulator, error) {
 	if raw.Decision != nil && *raw.Decision != "APPROVED" && *raw.Decision != "CHANGES_REQUESTED" && *raw.Decision != "REVIEW_REQUIRED" {
 		return nil, fail("SOURCE_INVALID")
 	}
-	a := &accumulator{item: PullRequest{ID: id, Number: raw.Number, Title: raw.Title, State: strings.ToLower(raw.State), Draft: *raw.Draft, ReviewDecision: raw.Decision, ReviewDecisionTimeStatus: "not_collected", BaseBranch: raw.Base, HeadBranch: raw.Head, CreatedAt: raw.Created, UpdatedAt: raw.Updated, ClosedAt: raw.Closed, MergedAt: raw.Merged, Labels: []issues.Label{}, Assignees: []issues.Assignee{}, Reviews: []Review{}, ReviewRequests: []ReviewRequest{}, ClosingIssues: []IssueReference{}, ClosingIssuesStatus: "not_collected"}}
+	a := &accumulator{item: PullRequest{ID: id, Number: raw.Number, Title: raw.Title, State: strings.ToLower(raw.State), Draft: *raw.Draft, ReviewDecision: raw.Decision, ReviewDecisionTimeStatus: "not_collected", BaseBranch: raw.Base, HeadBranch: raw.Head, CreatedAt: raw.Created, UpdatedAt: raw.Updated, ClosedAt: raw.Closed, MergedAt: raw.Merged, Labels: []issues.Label{}, Assignees: []issues.Assignee{}, Reviews: []Review{}, ReviewRequests: []ReviewRequest{}, ReviewRequestEvents: []ReviewRequestEvent{}, ReviewRequestHistoryStatus: "collected", ClosingIssues: []IssueReference{}, ClosingIssuesStatus: "not_collected"}}
 	for i := range a.seen {
 		a.seen[i] = map[string]bool{}
 	}
@@ -373,42 +382,49 @@ func (a *accumulator) add(kind int, nodes []json.RawMessage) error {
 			if err != nil {
 				return err
 			}
-			var reviewer *Reviewer
-			if string(v.Reviewer) != "null" {
-				if !hasFields(v.Reviewer, "__typename", "id") {
-					return fail("SOURCE_INCOMPLETE")
-				}
-				var rv struct {
-					Type  string `json:"__typename"`
-					ID    string `json:"id"`
-					Login string `json:"login"`
-					Slug  string `json:"slug"`
-				}
-				if json.Unmarshal(v.Reviewer, &rv) != nil {
-					return fail("SOURCE_INVALID")
-				}
-				name := rv.Login
-				switch rv.Type {
-				case "User", "Bot", "Mannequin":
-					if !hasFields(v.Reviewer, "login") {
-						return fail("SOURCE_INCOMPLETE")
-					}
-				case "Team", "EnterpriseTeam":
-					if !hasFields(v.Reviewer, "slug") {
-						return fail("SOURCE_INCOMPLETE")
-					}
-					name = rv.Slug
-				default:
-					return fail("SOURCE_INVALID")
-				}
-				reviewerID, err := opaqueID("node:", rv.ID)
-				if err != nil || !validText(name, 256) {
-					return fail("SOURCE_INVALID")
-				}
-				reviewer = &Reviewer{ID: reviewerID, Type: rv.Type, Name: name}
+			reviewer, err := parseReviewer(v.Reviewer)
+			if err != nil {
+				return err
 			}
 			key = id
 			a.item.ReviewRequests = append(a.item.ReviewRequests, ReviewRequest{ID: id, Reviewer: reviewer, TimeStatus: "not_collected"})
+		case 4:
+			if !hasFields(raw, "__typename", "id", "createdAt", "requestedReviewer") {
+				return fail("SOURCE_INCOMPLETE")
+			}
+			var v struct {
+				Type     string          `json:"__typename"`
+				ID       string          `json:"id"`
+				Created  string          `json:"createdAt"`
+				Reviewer json.RawMessage `json:"requestedReviewer"`
+			}
+			if json.Unmarshal(raw, &v) != nil {
+				return fail("SOURCE_INVALID")
+			}
+			id, err := opaqueID("request-event:", v.ID)
+			if err != nil || !validTime(v.Created) {
+				return fail("SOURCE_INVALID")
+			}
+			eventTime, _ := time.Parse(time.RFC3339Nano, v.Created)
+			created, _ := time.Parse(time.RFC3339Nano, a.item.CreatedAt)
+			if eventTime.Before(created) {
+				return fail("SOURCE_INCONSISTENT")
+			}
+			action := ""
+			switch v.Type {
+			case "ReviewRequestedEvent":
+				action = "requested"
+			case "ReviewRequestRemovedEvent":
+				action = "removed"
+			default:
+				return fail("SOURCE_INVALID")
+			}
+			reviewer, err := parseReviewer(v.Reviewer)
+			if err != nil {
+				return err
+			}
+			key = id
+			a.item.ReviewRequestEvents = append(a.item.ReviewRequestEvents, ReviewRequestEvent{ID: id, Action: action, CreatedAt: v.Created, Reviewer: reviewer})
 		default:
 			return fail("SOURCE_INVALID")
 		}
@@ -423,7 +439,7 @@ func (a *accumulator) add(kind int, nodes []json.RawMessage) error {
 	return nil
 }
 func connections(raw rawPR) []*connection {
-	return []*connection{raw.Labels, raw.Assignees, raw.Reviews, raw.Requests}
+	return []*connection{raw.Labels, raw.Assignees, raw.Reviews, raw.Requests, raw.Events}
 }
 
 // Collect verifies the viewer and repository in every response and returns
@@ -472,8 +488,8 @@ func Collect(ctx context.Context, source Source, scope Scope, principal string) 
 				return Snapshot{}, fail("SOURCE_INCONSISTENT")
 			}
 			seenPR[acc.item.ID], seenNumber[acc.item.Number] = true, true
-			var positions [4]string
-			var seenCursors [4]map[string]bool
+			var positions [5]string
+			var seenCursors [5]map[string]bool
 			for i, con := range connections(raw) {
 				seenCursors[i] = map[string]bool{}
 				positions[i], err = cursor(con, seenCursors[i])
@@ -484,11 +500,11 @@ func Collect(ctx context.Context, source Source, scope Scope, principal string) 
 					return Snapshot{}, err
 				}
 			}
-			for pages := 0; positions != [4]string{}; pages++ {
+			for pages := 0; positions != [5]string{}; pages++ {
 				if pages >= 10000 {
 					return Snapshot{}, fail("SOURCE_LIMIT")
 				}
-				req := github.PullRequestGraphQLRequest{Owner: scope.Owner, Repository: scope.Repository, Number: raw.Number, LabelsAfter: positions[0], AssigneesAfter: positions[1], ReviewsAfter: positions[2], RequestsAfter: positions[3]}
+				req := github.PullRequestGraphQLRequest{Owner: scope.Owner, Repository: scope.Repository, Number: raw.Number, LabelsAfter: positions[0], AssigneesAfter: positions[1], ReviewsAfter: positions[2], RequestsAfter: positions[3], EventsAfter: positions[4]}
 				more, err := fetch(ctx, source, req, scope, principal, repoID)
 				if err != nil {
 					return Snapshot{}, err
@@ -510,6 +526,7 @@ func Collect(ctx context.Context, source Source, scope Scope, principal string) 
 					}
 				}
 			}
+			sort.Slice(acc.item.ReviewRequestEvents, func(i, j int) bool { return acc.item.ReviewRequestEvents[i].ID < acc.item.ReviewRequestEvents[j].ID })
 			sort.Slice(acc.item.Labels, func(i, j int) bool { return acc.item.Labels[i].ID < acc.item.Labels[j].ID })
 			sort.Slice(acc.item.Assignees, func(i, j int) bool { return acc.item.Assignees[i].ID < acc.item.Assignees[j].ID })
 			sort.Slice(acc.item.Reviews, func(i, j int) bool { return acc.item.Reviews[i].ID < acc.item.Reviews[j].ID })
@@ -538,4 +555,42 @@ func Collect(ctx context.Context, source Source, scope Scope, principal string) 
 		after = next
 	}
 	return Snapshot{}, fail("SOURCE_LIMIT")
+}
+
+func parseReviewer(raw json.RawMessage) (*Reviewer, error) {
+	var reviewer *Reviewer
+	if string(raw) != "null" {
+		if !hasFields(raw, "__typename", "id") {
+			return nil, fail("SOURCE_INCOMPLETE")
+		}
+		var rv struct {
+			Type  string `json:"__typename"`
+			ID    string `json:"id"`
+			Login string `json:"login"`
+			Slug  string `json:"slug"`
+		}
+		if json.Unmarshal(raw, &rv) != nil {
+			return nil, fail("SOURCE_INVALID")
+		}
+		name := rv.Login
+		switch rv.Type {
+		case "User", "Bot", "Mannequin":
+			if !hasFields(raw, "login") {
+				return nil, fail("SOURCE_INCOMPLETE")
+			}
+		case "Team", "EnterpriseTeam":
+			if !hasFields(raw, "slug") {
+				return nil, fail("SOURCE_INCOMPLETE")
+			}
+			name = rv.Slug
+		default:
+			return nil, fail("SOURCE_INVALID")
+		}
+		reviewerID, err := opaqueID("node:", rv.ID)
+		if err != nil || !validText(name, 256) {
+			return nil, fail("SOURCE_INVALID")
+		}
+		reviewer = &Reviewer{ID: reviewerID, Type: rv.Type, Name: name}
+	}
+	return reviewer, nil
 }
