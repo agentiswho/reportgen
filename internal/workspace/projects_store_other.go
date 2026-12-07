@@ -9,6 +9,10 @@ import (
 	"github.com/agentiswho/reportgen/internal/projects"
 )
 
-func SaveProjectSchema(context.Context, Options, projects.Scope, projects.Snapshot, time.Time) (CollectionInfo, error) {
-	return CollectionInfo{}, failure("WORKSPACE_PLATFORM_UNSUPPORTED")
+func SaveProjectSchema(context.Context, Options, projects.Scope, projects.Snapshot, time.Time) (ProjectCollectionInfo, error) {
+	return ProjectCollectionInfo{}, failure("WORKSPACE_PLATFORM_UNSUPPORTED")
+}
+
+func ProjectCollectionSettings(context.Context, Options, string, string, int) (ProjectSettings, error) {
+	return ProjectSettings{}, failure("WORKSPACE_PLATFORM_UNSUPPORTED")
 }

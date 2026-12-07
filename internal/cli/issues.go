@@ -7,10 +7,15 @@ import (
 
 	"github.com/agentiswho/reportgen/internal/github"
 	"github.com/agentiswho/reportgen/internal/issues"
+	"github.com/agentiswho/reportgen/internal/projects"
 	"github.com/agentiswho/reportgen/internal/repositories"
 	"github.com/agentiswho/reportgen/internal/workspace"
 	"github.com/spf13/cobra"
 )
+
+type partialCollectionError struct{}
+
+func (partialCollectionError) Error() string { return "collection is partial" }
 
 type collectionError struct{ code string }
 
@@ -29,13 +34,23 @@ func writeIssueResult(cmd *cobra.Command, format string, value any) error {
 	return nil
 }
 func collectCommand(format *string) *cobra.Command {
-	var dir, repo, resource string
+	var dir, repo, resource, projectOwner, projectOwnerType string
+	var projectNumber int
 	var dryRun bool
 	cmd := &cobra.Command{Use: "collect", Short: "Collect issues from one configured repository", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		if *format != "text" && *format != "json" {
 			return errors.New("unsupported format")
 		}
 		opts := workspace.Options{Path: dir}
+		if resource == "projects" {
+			if repo != "" || dryRun {
+				return errors.New("unsupported collection selection")
+			}
+			return collectProject(cmd, opts, projectOwner, projectOwnerType, projectNumber, *format)
+		}
+		if projectOwner != "" || projectOwnerType != "" || projectNumber != 0 {
+			return errors.New("project selection is only valid for projects")
+		}
 		if resource == "repositories" {
 			if repo != "" {
 				return errors.New("repository selection is not used for discovery")
@@ -80,9 +95,53 @@ func collectCommand(format *string) *cobra.Command {
 	}}
 	cmd.Flags().StringVar(&dir, "workspace", ".", "Workspace directory")
 	cmd.Flags().StringVar(&repo, "repo", "", "Configured repository name")
-	cmd.Flags().StringVar(&resource, "resource", "issues", "Resource to collect: issues or repositories")
+	cmd.Flags().StringVar(&resource, "resource", "issues", "Resource to collect: issues, repositories or projects")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Preview repository discovery without changing the workspace database")
+	cmd.Flags().StringVar(&projectOwner, "project-owner", "", "Configured Project owner")
+	cmd.Flags().StringVar(&projectOwnerType, "project-owner-type", "", "Configured Project owner type: user or organization")
+	cmd.Flags().IntVar(&projectNumber, "project-number", 0, "Configured Project number")
 	return cmd
+}
+func collectProject(cmd *cobra.Command, opts workspace.Options, owner, ownerType string, number int, format string) error {
+	settings, err := workspace.ProjectCollectionSettings(cmd.Context(), opts, owner, ownerType, number)
+	if err != nil {
+		return workspaceError{err}
+	}
+	scope := settings.Scope
+	client, err := github.New(github.Config{Host: scope.Host, Owner: scope.Owner, OwnerType: scope.OwnerType, Projects: []int{scope.Number}})
+	if err != nil {
+		return collectionError{"GH_SCOPE_INVALID"}
+	}
+	opts.ExpectedWorkspaceID = settings.WorkspaceID
+	health, err := client.Check(cmd.Context())
+	if err != nil {
+		return collectionError{githubCode(err)}
+	}
+	opts.Principal = &workspace.Principal{Host: scope.Host, ID: health.PrincipalID}
+	settings, err = workspace.ProjectCollectionSettings(cmd.Context(), opts, owner, ownerType, number)
+	if err != nil {
+		return workspaceError{err}
+	}
+	observed := time.Now().UTC()
+	snapshot, err := projects.Collect(cmd.Context(), client, settings.Scope, health.PrincipalID)
+	if err != nil {
+		var sourceErr *projects.Error
+		if errors.As(err, &sourceErr) {
+			return collectionError{sourceErr.Code}
+		}
+		return collectionError{githubCode(err)}
+	}
+	result, err := workspace.SaveProjectSchema(cmd.Context(), opts, settings.Scope, snapshot, observed)
+	if err != nil {
+		return workspaceError{err}
+	}
+	if err := writeIssueResult(cmd, format, result); err != nil {
+		return err
+	}
+	if result.Status == "partial" {
+		return partialCollectionError{}
+	}
+	return nil
 }
 func collectRepositories(cmd *cobra.Command, opts workspace.Options, dryRun bool, format string) error {
 	settings, err := workspace.RepositoryCollectionSettings(cmd.Context(), opts, dryRun)
