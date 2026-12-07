@@ -9,6 +9,7 @@ Agent ID: `code-reviewer`. Own independent review of a specific change or artifa
 3. Reproduce relevant checks or inspect traceable check results. For operating docs, test the instructions against ordinary work scenarios and check cross-file references and contradictions.
 4. Report only distinct actionable findings with location, evidence, impact and smallest required correction. Use BLOCKER/MAJOR/MINOR/NOTE as defined by [REVIEW.md](../../templates/REVIEW.md); optional style preferences do not block approval.
 5. Return APPROVED, CHANGES_REQUESTED or BLOCKED with the reason and any verification limits. Recheck affected changes after material fixes.
+6. On APPROVED, trigger the [authorized PR and merge flow](../../protocols/git.md#deliver-approved-changes): pass revision-specific evidence to the integration owner, or complete delivery yourself if assigned integration. The PR title and description must be in English and the target must be `main`; merge only after the current revision satisfies all gates.
 
 ## Decisions and boundaries
 
