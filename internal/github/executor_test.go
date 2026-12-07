@@ -119,6 +119,20 @@ func TestLastModifiedConditionalReadAndHeaderValidation(t *testing.T) {
 	}
 }
 
+func TestResponseRetainsOnlyOneValidETag(t *testing.T) {
+	for _, tc := range []struct{ header, want string }{
+		{`ETag: "valid"` + "\r\n", `"valid"`},
+		{`ETag: W/"weak"` + "\r\n", `W/"weak"`},
+		{"ETag: invalid\r\n", ""},
+		{`ETag: "one"` + "\r\n" + `ETag: "two"` + "\r\n", ""},
+	} {
+		response, err := parseResponse(execution{stdout: []byte("HTTP/2.0 200 OK\r\n" + tc.header + "\r\n{}")}, false)
+		if err != nil || response.Headers["ETag"] != tc.want {
+			t.Fatal("invalid ETag handling", err)
+		}
+	}
+}
+
 func TestLastModifiedRejectedOutsideSupportedRESTScope(t *testing.T) {
 	c, err := newTestClient(Config{Host: "github.com", Owner: "example", OwnerType: "organization", Include: []string{"*"}, Projects: []int{7}})
 	if err != nil {

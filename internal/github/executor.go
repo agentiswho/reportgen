@@ -278,20 +278,13 @@ func (c *Client) Fetch(ctx context.Context, req Request) (Response, error) {
 			endpoint += "?" + q.Encode()
 		}
 		args = []string{"api", endpoint, "--hostname", c.config.Host, "--method", "GET", "--include"}
-		if req.ETag != "" && req.ModifiedSince != "" {
+		if !validConditionalValidators(req) {
 			return Response{ExitCode: -1, Capability: Unknown}, &Error{Code: "GH_SCOPE_DENIED"}
 		}
 		if req.ETag != "" {
-			if len(req.ETag) > 512 || strings.ContainsAny(req.ETag, "\r\n\x00") {
-				return Response{ExitCode: -1, Capability: Unknown}, &Error{Code: "GH_SCOPE_DENIED"}
-			}
 			args = append(args, "--header", "If-None-Match: "+req.ETag)
 		}
 		if req.ModifiedSince != "" {
-			parsed, err := time.Parse(http.TimeFormat, req.ModifiedSince)
-			if err != nil || parsed.UTC().Format(http.TimeFormat) != req.ModifiedSince {
-				return Response{ExitCode: -1, Capability: Unknown}, &Error{Code: "GH_SCOPE_DENIED"}
-			}
 			args = append(args, "--header", "If-Modified-Since: "+req.ModifiedSince)
 		}
 	}
@@ -451,10 +444,13 @@ func parseResponse(execResult execution, graphql bool) (Response, error) {
 		}
 	}
 	result.Headers = map[string]string{}
-	for _, key := range []string{"ETag", "Retry-After", "X-RateLimit-Remaining", "X-RateLimit-Reset", "X-RateLimit-Resource"} {
+	for _, key := range []string{"Retry-After", "X-RateLimit-Remaining", "X-RateLimit-Reset", "X-RateLimit-Resource"} {
 		if value := parsed.Header.Get(key); value != "" && len(value) <= 4096 && !strings.ContainsAny(value, "\r\n\x00") {
 			result.Headers[key] = value
 		}
+	}
+	if values := parsed.Header.Values("ETag"); len(values) == 1 && validCacheETag(values[0]) {
+		result.Headers["ETag"] = values[0]
 	}
 	if values := parsed.Header.Values("Last-Modified"); len(values) == 1 {
 		if value, parseErr := time.Parse(http.TimeFormat, values[0]); parseErr == nil && value.UTC().Format(http.TimeFormat) == values[0] {
