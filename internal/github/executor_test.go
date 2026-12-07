@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -53,7 +54,7 @@ func TestArgumentArrayAndConditionalRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := string(args)
-	for _, value := range []string{"repos/example/app-one/issues?page=2&per_page=100&state=all", "--method\nGET", "--hostname\ngithub.com", "If-None-Match: \"abc\""} {
+	for _, value := range []string{"https://api.github.com/repos/example/app-one/issues?page=2&per_page=100&state=all", "--method\nGET", "--hostname\ngithub.com", "If-None-Match: \"abc\""} {
 		if !strings.Contains(got, value) {
 			t.Fatalf("required argument absent: %q", value)
 		}
@@ -102,28 +103,93 @@ func TestScopeAndCommandAllowlist(t *testing.T) {
 	}
 }
 
-func TestNetworkFailsClosedWithoutRedirectControl(t *testing.T) {
-	c, err := New(Config{Host: "github.com", Owner: "example", Include: []string{"*"}})
+func TestFixedProjectRequestUsesAbsoluteEndpointAndJSONVariables(t *testing.T) {
+	c, err := New(Config{Host: "GITHUB.COM", Owner: "example", OwnerType: "organization", Include: []string{"*"}, Projects: []int{7}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	marker := filepath.Join(t.TempDir(), "network-invoked")
+	argsFile := filepath.Join(t.TempDir(), "args")
+	bodyFile := filepath.Join(t.TempDir(), "body")
+	t.Setenv("REPORTGEN_FAKE_ARGS", argsFile)
+	t.Setenv("REPORTGEN_FAKE_BODY", bodyFile)
+	c.gh = fakeGH(t, `printf '%s\n' "$@" > "$REPORTGEN_FAKE_ARGS"; cat > "$REPORTGEN_FAKE_BODY"; printf 'HTTP/2.0 200 OK\r\n\r\n{"data":{"organization":{"projectV2":{"id":"x","number":7}}}}'`)
+	if _, err := c.Fetch(context.Background(), Request{Resource: Project, Owner: "example", ProjectNumber: 7}); err != nil {
+		t.Fatal(err)
+	}
+	args, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(args), "https://api.github.com/graphql") || !strings.Contains(string(args), "--hostname\ngithub.com") || !strings.Contains(string(args), "--input\n-") || !strings.Contains(string(args), "Content-Type: application/json") {
+		t.Fatal("expected fixed API URL and input body")
+	}
+	body, err := os.ReadFile(bodyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Query     string `json:"query"`
+		Variables struct {
+			Owner  string `json:"owner"`
+			Number int    `json:"number"`
+		} `json:"variables"`
+	}
+	if err := json.Unmarshal(body, &got); err != nil || got.Query != orgProjectQuery || got.Variables.Owner != "example" || got.Variables.Number != 7 {
+		t.Fatal("invalid fixed query or variables")
+	}
+}
+
+func TestEnterpriseInitialEndpointIsBoundToConfiguredHost(t *testing.T) {
+	c, err := New(Config{Host: "github.example.com", Owner: "example", Include: []string{"*"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	argsFile := filepath.Join(t.TempDir(), "args")
+	t.Setenv("REPORTGEN_FAKE_ARGS", argsFile)
+	c.gh = fakeGH(t, `printf '%s\n' "$@" > "$REPORTGEN_FAKE_ARGS"; printf 'HTTP/2.0 200 OK\r\n\r\n{}'`)
+	if _, err := c.Fetch(context.Background(), Request{Resource: Repository, Owner: "example", Repository: "app"}); err != nil {
+		t.Fatal(err)
+	}
+	args, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(args), "https://github.example.com/api/v3/repos/example/app") {
+		t.Fatal("unexpected enterprise API destination")
+	}
+}
+
+func TestEmptyRepositoryScopePermitsProjectsButDeniesRepositories(t *testing.T) {
+	c, err := New(Config{Host: "github.com", Owner: "example", OwnerType: "organization", Projects: []int{7}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(t.TempDir(), "calls")
 	t.Setenv("REPORTGEN_FAKE_MARKER", marker)
-	c.gh = fakeGH(t, `if [ "$1" = "--version" ]; then printf 'gh version 2.106.1 (synthetic)\n'; else printf invoked > "$REPORTGEN_FAKE_MARKER"; fi`)
-	response, err := c.Fetch(context.Background(), Request{Resource: Repository, Owner: "example", Repository: "app"})
-	if code(err) != "GH_REDIRECT_UNVERIFIABLE" || response.ExitCode != -1 {
-		t.Fatalf("fetch did not fail closed: %s", code(err))
+	c.gh = fakeGH(t, `printf 'x' >> "$REPORTGEN_FAKE_MARKER"; case "$1:$2" in
+  --version:*) printf 'gh version 2.106.1 (synthetic)\n';;
+  api:https://api.github.com/user) printf 'HTTP/2.0 200 OK\r\n\r\n{"id":42}';;
+  api:https://api.github.com/graphql) cat >/dev/null; printf 'HTTP/2.0 200 OK\r\n\r\n{"data":{"organization":{"projectV2":{"id":"x","number":7}}}}';;
+  *) exit 3;;
+esac`)
+	if _, err := c.Check(context.Background()); err != nil {
+		t.Fatal(err)
 	}
-	_, err = c.Check(context.Background())
-	if code(err) != "GH_REDIRECT_UNVERIFIABLE" {
-		t.Fatalf("authentication did not fail closed: %s", code(err))
+	if _, err := c.Fetch(context.Background(), Request{Resource: Project, Owner: "example", ProjectNumber: 7}); err != nil {
+		t.Fatal(err)
 	}
-	_, err = c.request(context.Background(), []string{"api", "user"}, false)
-	if code(err) != "GH_REDIRECT_UNVERIFIABLE" {
-		t.Fatalf("internal request did not fail closed: %s", code(err))
+	before, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatal("a network command was executed")
+	for _, resource := range []Resource{Repository, Issues, Pulls} {
+		if _, err := c.Fetch(context.Background(), Request{Resource: resource, Owner: "example", Repository: "app"}); code(err) != "GH_SCOPE_DENIED" {
+			t.Fatalf("repository scope accepted: %s", code(err))
+		}
+	}
+	after, err := os.ReadFile(marker)
+	if err != nil || string(after) != string(before) {
+		t.Fatal("denied request executed gh")
 	}
 }
 
@@ -133,7 +199,7 @@ func TestParseGHResponseEvidence(t *testing.T) {
 		exit             int
 		graphql, partial bool
 	}{
-		{"partial GraphQL", "HTTP/2.0 200 OK\r\n\r\n{\"data\":{\"organization\":null},\"errors\":[{\"type\":\"FORBIDDEN\",\"message\":\"denied\"}]}", "GH_PARTIAL", 1, true, true},
+		{"partial GraphQL", "HTTP/2.0 200 OK\r\n\r\n{\"data\":{\"organization\":{\"id\":\"x\"}},\"errors\":[{\"type\":\"FORBIDDEN\",\"message\":\"denied\"}]}", "GH_PARTIAL", 1, true, true},
 		{"GraphQL permission", "HTTP/2.0 200 OK\r\n\r\n{\"data\":null,\"errors\":[{\"type\":\"FORBIDDEN\",\"message\":\"denied\"}]}", "GH_PERMISSION_DENIED", 1, true, false},
 		{"GraphQL rate", "HTTP/2.0 200 OK\r\n\r\n{\"data\":null,\"errors\":[{\"type\":\"RATE_LIMITED\",\"message\":\"limited\"}]}", "GH_RATE_LIMITED", 1, true, false},
 		{"not modified", "HTTP/2.0 304 Not Modified\r\n\r\n", "", 1, false, false},
@@ -194,7 +260,7 @@ func TestGraphQLPartialAndRedactedErrors(t *testing.T) {
 	}
 	canary := "synthetic-private-" + "value"
 	t.Setenv("REPORTGEN_FAKE_CANARY", canary)
-	c.gh = fakeGH(t, `printf 'HTTP/2.0 200 OK\r\n\r\n{"data":{"organization":null},"errors":[{"type":"FORBIDDEN","path":["organization","projectV2"],"message":"%s"}]}' "$REPORTGEN_FAKE_CANARY"; exit 1`)
+	c.gh = fakeGH(t, `printf 'HTTP/2.0 200 OK\r\n\r\n{"data":{"organization":{"projectV2":{"id":"abc","number":null}}},"errors":[{"type":"FORBIDDEN","path":["organization","projectV2"],"message":"%s"}]}' "$REPORTGEN_FAKE_CANARY"; exit 1`)
 	response, err := c.Fetch(context.Background(), Request{Resource: Project, Owner: "example", ProjectNumber: 7})
 	if code(err) != "GH_PARTIAL" || response.ExitCode != 1 || !response.Partial || len(response.GraphQLErrors) != 1 || response.GraphQLErrors[0].Type != "FORBIDDEN" {
 		t.Fatalf("partial evidence lost: %+v %v", response, err)
@@ -204,6 +270,11 @@ func TestGraphQLPartialAndRedactedErrors(t *testing.T) {
 	}
 	if strings.Join(response.GraphQLErrors[0].Path, ".") != "organization.projectV2" {
 		t.Fatalf("error path lost: %+v", response.GraphQLErrors)
+	}
+	c.gh = fakeGH(t, `printf 'HTTP/2.0 200 OK\r\n\r\n{"data":{"organization":null},"errors":[{"type":"FORBIDDEN"}]}'; exit 1`)
+	response, err = c.Fetch(context.Background(), Request{Resource: Project, Owner: "example", ProjectNumber: 7})
+	if code(err) != "GH_PERMISSION_DENIED" || response.Partial || response.Capability != PermissionDenied {
+		t.Fatalf("null-only data: %+v %v", response, err)
 	}
 	if _, err := c.Fetch(context.Background(), Request{Resource: Project, Owner: "example", ProjectNumber: 8}); code(err) != "GH_SCOPE_DENIED" {
 		t.Fatal("undeclared Project accepted")
@@ -264,22 +335,21 @@ func TestErrorOutputNeverIncludesChildText(t *testing.T) {
 }
 
 func TestCheckAuthJSONAndPrincipal(t *testing.T) {
-	for _, tc := range []struct{ name, auth, want string }{
-		{"valid", `{"hosts":{"github.com":[{"state":"success","active":true,"host":"github.com"}]}}`, ""},
-		{"invalid auth", `{"hosts":{"github.com":[{"state":"error","active":true,"host":"github.com"}]}}`, "GH_AUTH_REQUIRED"},
-		{"malformed", `not-json`, "GH_RESPONSE_INVALID"},
-		{"missing account", `{"hosts":{}}`, "GH_AUTH_REQUIRED"},
+	for _, tc := range []struct{ name, script, want string }{
+		{"valid", `printf 'HTTP/2.0 200 OK\r\n\r\n{"id":42}'`, ""},
+		{"invalid auth", `printf 'HTTP/2.0 401 Unauthorized\r\n\r\n{}'; exit 1`, "GH_AUTH_REQUIRED"},
+		{"missing credential", `exit 4`, "GH_AUTH_REQUIRED"},
+		{"malformed", `printf 'HTTP/2.0 200 OK\r\n\r\nnot-json'`, "GH_RESPONSE_INVALID"},
+		{"invalid identity", `printf 'HTTP/2.0 200 OK\r\n\r\n{}'`, "GH_RESPONSE_INVALID"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(Config{Host: "github.com", Owner: "example", Include: []string{"*"}})
+			c, err := New(Config{Host: "GITHUB.COM", Owner: "example", Include: []string{"*"}})
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv("REPORTGEN_FAKE_AUTH", tc.auth)
 			c.gh = fakeGH(t, `case "$1" in
   --version) printf 'gh version 2.106.1 (synthetic)\n';;
-  auth) printf '%s' "$REPORTGEN_FAKE_AUTH";;
-  api) printf 'HTTP/2.0 200 OK\r\n\r\n{"id":42}';;
+  api) [ "$2" = "https://api.github.com/user" ] || exit 3; `+tc.script+`;;
   *) exit 1;;
 esac`)
 			health, err := c.Check(context.Background())

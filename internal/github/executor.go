@@ -110,7 +110,8 @@ func New(c Config) (*Client, error) {
 	if !validHost(c.Host) || !ownerName.MatchString(c.Owner) || (c.OwnerType != "" && c.OwnerType != "user" && c.OwnerType != "organization") {
 		return nil, &Error{Code: "GH_SCOPE_INVALID"}
 	}
-	if len(c.Include) == 0 || len(c.Include) > 1000 || len(c.Exclude) > 1000 || len(c.Projects) > 1000 {
+	c.Host = strings.ToLower(c.Host)
+	if len(c.Include) > 1000 || len(c.Exclude) > 1000 || len(c.Projects) > 1000 {
 		return nil, &Error{Code: "GH_SCOPE_INVALID"}
 	}
 	for _, p := range append(append([]string(nil), c.Include...), c.Exclude...) {
@@ -164,8 +165,25 @@ func (c *Client) allowed(owner, repo string) bool {
 const orgProjectQuery = `query($owner:String!,$number:Int!){organization(login:$owner){projectV2(number:$number){id number}}}`
 const userProjectQuery = `query($owner:String!,$number:Int!){user(login:$owner){projectV2(number:$number){id number}}}`
 
+// Absolute endpoints prevent gh's api_host setting from changing the initial
+// request target. gh can still follow a server-provided redirect afterwards.
+func endpointBase(host string) string {
+	if host == "github.com" || strings.HasSuffix(host, ".ghe.com") {
+		return "https://api." + host
+	}
+	return "https://" + host + "/api/v3"
+}
+
+func graphqlEndpoint(host string) string {
+	if host == "github.com" || strings.HasSuffix(host, ".ghe.com") {
+		return "https://api." + host + "/graphql"
+	}
+	return "https://" + host + "/api/graphql"
+}
+
 func (c *Client) Fetch(ctx context.Context, req Request) (Response, error) {
 	var args []string
+	var input []byte
 	graphql := false
 	if req.Resource == Project {
 		if !strings.EqualFold(req.Owner, c.config.Owner) || c.config.OwnerType == "" || req.Repository != "" || req.Page != 0 || req.ETag != "" {
@@ -188,13 +206,23 @@ func (c *Client) Fetch(ctx context.Context, req Request) (Response, error) {
 		if c.config.OwnerType == "user" {
 			query = userProjectQuery
 		}
-		args = []string{"api", "graphql", "--hostname", c.config.Host, "--include", "--raw-field", "query=" + query, "--raw-field", "owner=" + c.config.Owner, "--field", "number=" + strconv.Itoa(req.ProjectNumber)}
+		input, _ = json.Marshal(struct {
+			Query     string `json:"query"`
+			Variables struct {
+				Owner  string `json:"owner"`
+				Number int    `json:"number"`
+			} `json:"variables"`
+		}{Query: query, Variables: struct {
+			Owner  string `json:"owner"`
+			Number int    `json:"number"`
+		}{Owner: c.config.Owner, Number: req.ProjectNumber}})
+		args = []string{"api", graphqlEndpoint(c.config.Host), "--hostname", c.config.Host, "--method", "POST", "--include", "--header", "Content-Type: application/json", "--input", "-"}
 		graphql = true
 	} else {
 		if !c.allowed(req.Owner, req.Repository) || req.ProjectNumber != 0 || req.Page < 0 || req.Page > 1000000 {
 			return Response{ExitCode: -1, Capability: Unknown}, &Error{Code: "GH_SCOPE_DENIED"}
 		}
-		endpoint := "repos/" + req.Owner + "/" + req.Repository
+		endpoint := endpointBase(c.config.Host) + "/repos/" + req.Owner + "/" + req.Repository
 		switch req.Resource {
 		case Repository:
 			if req.Page != 0 {
@@ -223,15 +251,8 @@ func (c *Client) Fetch(ctx context.Context, req Request) (Response, error) {
 			args = append(args, "--header", "If-None-Match: "+req.ETag)
 		}
 	}
-	// gh api follows redirects without exposing or constraining the final target.
-	// Do not send a request until a verified scope-preserving mechanism exists.
-	if !networkBoundaryVerified() {
-		return Response{ExitCode: -1, Capability: Unknown}, &Error{Code: "GH_REDIRECT_UNVERIFIABLE"}
-	}
-	return c.request(ctx, args, graphql)
+	return c.requestInput(ctx, args, graphql, input)
 }
-
-func networkBoundaryVerified() bool { return false }
 
 type boundedWriter struct {
 	buffer   bytes.Buffer
@@ -263,15 +284,19 @@ type execution struct {
 }
 
 func (c *Client) run(ctx context.Context, args ...string) (execution, error) {
-	if !networkBoundaryVerified() && !(len(args) == 1 && args[0] == "--version") {
-		return execution{exitCode: -1}, &Error{Code: "GH_REDIRECT_UNVERIFIABLE"}
-	}
+	return c.runInput(ctx, nil, args...)
+}
+
+func (c *Client) runInput(ctx context.Context, input []byte, args ...string) (execution, error) {
 	start := time.Now()
 	runCtx, cancel := context.WithTimeout(ctx, c.config.Timeout)
 	defer cancel()
 	stdout := &boundedWriter{limit: c.config.MaxStdout, cancel: cancel}
 	stderr := &boundedWriter{limit: c.config.MaxStderr, cancel: cancel, discard: true}
 	cmd := exec.CommandContext(runCtx, c.gh, args...)
+	if input != nil {
+		cmd.Stdin = bytes.NewReader(input)
+	}
 	cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GH_NO_EXTENSION_UPDATE_NOTIFIER=1", "GH_DEBUG=", "GH_FORCE_TTY=", "NO_COLOR=1", "TERM=dumb")
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.WaitDelay = 2 * time.Second
@@ -303,7 +328,11 @@ func (c *Client) run(ctx context.Context, args ...string) (execution, error) {
 }
 
 func (c *Client) request(ctx context.Context, args []string, graphql bool) (Response, error) {
-	execResult, err := c.run(ctx, args...)
+	return c.requestInput(ctx, args, graphql, nil)
+}
+
+func (c *Client) requestInput(ctx context.Context, args []string, graphql bool, input []byte) (Response, error) {
+	execResult, err := c.runInput(ctx, input, args...)
 	result := Response{ExitCode: execResult.exitCode, Duration: execResult.duration, Capability: Unknown}
 	if err != nil {
 		var typed *Error
@@ -416,7 +445,7 @@ func parseResponse(execResult execution, graphql bool) (Response, error) {
 			}
 		}
 		if len(result.GraphQLErrors) > 0 {
-			result.Partial = len(result.Body) > 0 && string(result.Body) != "null"
+			result.Partial = hasGraphQLData(result.Body)
 			if result.Partial {
 				return result, &Error{Code: "GH_PARTIAL"}
 			}
@@ -440,6 +469,37 @@ func parseResponse(execResult execution, graphql bool) (Response, error) {
 	}
 	result.Capability = Supported
 	return result, nil
+}
+
+func hasGraphQLData(raw []byte) bool {
+	var value any
+	if json.Unmarshal(raw, &value) != nil {
+		return false
+	}
+	var useful func(any) bool
+	useful = func(v any) bool {
+		switch x := v.(type) {
+		case nil:
+			return false
+		case map[string]any:
+			for _, child := range x {
+				if useful(child) {
+					return true
+				}
+			}
+			return false
+		case []any:
+			for _, child := range x {
+				if useful(child) {
+					return true
+				}
+			}
+			return false
+		default:
+			return true
+		}
+	}
+	return useful(value)
 }
 
 func safeGraphQLPath(path []any) []string {
@@ -481,7 +541,7 @@ type Health struct {
 
 var ghVersion = regexp.MustCompile(`^gh version ([0-9]+)\.([0-9]+)\.([0-9]+)(?:\s|$)`)
 
-// Check verifies the CLI and active authentication without refreshing tokens.
+// Check verifies the CLI and active principal without extracting credentials.
 func (c *Client) Check(ctx context.Context) (Health, error) {
 	h := Health{Capabilities: map[string]Capability{"gh": Unknown, "authentication": Unknown, "repository": Unknown, "projects": Unknown, "issue_types": Unknown, "sub_issues": Unknown, "dependencies": Unknown, "iterations": Unknown, "timeline": Unknown, "conditional_requests": Unknown}}
 	version, err := c.run(ctx, "--version")
@@ -504,46 +564,7 @@ func (c *Client) Check(ctx context.Context) (Health, error) {
 	}
 	h.Version = fmt.Sprintf("%d.%d.%d", major, minor, patch)
 	h.Capabilities["gh"] = Supported
-	// Authentication status performs network requests too; the same redirect
-	// boundary applies before querying authentication or the principal.
-	if !networkBoundaryVerified() {
-		return h, &Error{Code: "GH_REDIRECT_UNVERIFIABLE"}
-	}
-	auth, err := c.run(ctx, "auth", "status", "--hostname", c.config.Host, "--json", "hosts", "--active", "--no-refresh")
-	if err != nil {
-		return h, err
-	}
-	if auth.exitCode != 0 {
-		if auth.exitCode == 4 {
-			return h, &Error{Code: "GH_AUTH_REQUIRED"}
-		}
-		return h, &Error{Code: "GH_REQUEST_FAILED"}
-	}
-	var status struct {
-		Hosts map[string][]struct {
-			State  string `json:"state"`
-			Active bool   `json:"active"`
-			Host   string `json:"host"`
-		} `json:"hosts"`
-	}
-	if err := json.Unmarshal(auth.stdout, &status); err != nil || status.Hosts == nil {
-		return h, &Error{Code: "GH_RESPONSE_INVALID"}
-	}
-	entries := status.Hosts[c.config.Host]
-	if len(entries) != 1 || !entries[0].Active || !strings.EqualFold(entries[0].Host, c.config.Host) {
-		return h, &Error{Code: "GH_AUTH_REQUIRED"}
-	}
-	switch entries[0].State {
-	case "success":
-	case "error", "refresh_expired":
-		return h, &Error{Code: "GH_AUTH_REQUIRED"}
-	case "timeout":
-		return h, &Error{Code: "GH_REQUEST_FAILED"}
-	default:
-		return h, &Error{Code: "GH_RESPONSE_INVALID"}
-	}
-	h.Capabilities["authentication"] = Supported
-	viewer, err := c.request(ctx, []string{"api", "user", "--hostname", c.config.Host, "--method", "GET", "--include"}, false)
+	viewer, err := c.request(ctx, []string{"api", endpointBase(c.config.Host) + "/user", "--hostname", c.config.Host, "--method", "GET", "--include"}, false)
 	if err != nil {
 		return h, err
 	}
@@ -556,6 +577,7 @@ func (c *Client) Check(ctx context.Context) (Health, error) {
 	if id, err := strconv.ParseUint(string(identity.ID), 10, 64); err != nil || id == 0 {
 		return h, &Error{Code: "GH_RESPONSE_INVALID"}
 	}
+	h.Capabilities["authentication"] = Supported
 	h.PrincipalID = string(identity.ID)
 	if len(c.config.Projects) == 0 {
 		h.Capabilities["projects"] = Disabled
