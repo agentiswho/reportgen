@@ -1,0 +1,393 @@
+// Package projects collects explicitly scoped GitHub Project schemas.
+package projects
+
+import (
+	"context"
+	"encoding/json"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/agentiswho/reportgen/internal/github"
+)
+
+type Source interface {
+	Host() string
+	ProjectSchemaGraphQL(context.Context, github.ProjectSchemaRequest) (github.Response, error)
+}
+type Scope struct {
+	Host, Owner, OwnerType string
+	Number                 int
+}
+type Option struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Color       string `json:"color"`
+	Description string `json:"description"`
+}
+type Iteration struct {
+	ID           string `json:"id"`
+	Title        string `json:"title"`
+	Start        string `json:"start_date"`
+	EndExclusive string `json:"end_exclusive"`
+	Duration     int    `json:"duration_days"`
+	Completed    bool   `json:"completed"`
+}
+type IterationConfig struct {
+	Duration   int         `json:"duration_days"`
+	StartDay   int         `json:"start_day"`
+	Iterations []Iteration `json:"iterations"`
+}
+type Field struct {
+	ID            string           `json:"id"`
+	Name          string           `json:"name"`
+	Type          string           `json:"type"`
+	DataType      string           `json:"data_type"`
+	CreatedAt     string           `json:"created_at"`
+	UpdatedAt     string           `json:"updated_at"`
+	Options       []Option         `json:"options"`
+	Configuration *IterationConfig `json:"configuration"`
+}
+type Snapshot struct {
+	ID                    string   `json:"id"`
+	Number                int      `json:"number"`
+	Owner                 string   `json:"owner"`
+	OwnerType             string   `json:"owner_type"`
+	Title                 string   `json:"title"`
+	Description           *string  `json:"description"`
+	URL                   string   `json:"url"`
+	Closed                bool     `json:"closed"`
+	CreatedAt             string   `json:"created_at"`
+	UpdatedAt             string   `json:"updated_at"`
+	Fields                []Field  `json:"fields"`
+	UnsupportedFieldTypes []string `json:"unsupported_field_types"`
+	Status                string   `json:"status"`
+}
+type Error struct{ Code string }
+
+func (e *Error) Error() string { return e.Code }
+func fail(s string) error      { return &Error{Code: s} }
+func textOK(s string, max int, empty bool) bool {
+	return (empty || s != "") && len(s) <= max && utf8.ValidString(s)
+}
+func opaque(s string) bool {
+	if !textOK(s, 256, false) {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("_-=+/", c)) {
+			return false
+		}
+	}
+	return true
+}
+func sameOptional(a, b *string) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }
+func validProjectURL(raw string, scope Scope) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || !strings.EqualFold(u.Host, scope.Host) || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	parts := strings.Split(u.EscapedPath(), "/")
+	root := "users"
+	if scope.OwnerType == "organization" {
+		root = "orgs"
+	}
+	return len(parts) == 5 && parts[0] == "" && parts[1] == root && strings.EqualFold(parts[2], scope.Owner) && parts[3] == "projects" && parts[4] == strconv.Itoa(scope.Number)
+}
+func nullField(raw json.RawMessage, key string) bool {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil {
+		return true
+	}
+	return string(m[key]) == "null"
+}
+func dateTime(s string) bool { _, e := time.Parse(time.RFC3339Nano, s); return e == nil }
+func fields(raw json.RawMessage, keys ...string) bool {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil || m == nil {
+		return false
+	}
+	for _, k := range keys {
+		if _, ok := m[k]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+type pageInfo struct {
+	HasNext *bool   `json:"hasNextPage"`
+	End     *string `json:"endCursor"`
+}
+type rawPage struct {
+	Viewer *struct {
+		ID json.Number `json:"databaseId"`
+	} `json:"viewer"`
+	User         *json.RawMessage `json:"user"`
+	Organization *json.RawMessage `json:"organization"`
+}
+type rawOwner struct {
+	Project *struct {
+		ID          string  `json:"id"`
+		Number      int     `json:"number"`
+		Title       string  `json:"title"`
+		Description *string `json:"shortDescription"`
+		URL         string  `json:"url"`
+		Closed      *bool   `json:"closed"`
+		CreatedAt   string  `json:"createdAt"`
+		UpdatedAt   string  `json:"updatedAt"`
+		Owner       *struct {
+			Type  string `json:"__typename"`
+			Login string `json:"login"`
+		} `json:"owner"`
+		Fields *struct {
+			Nodes    []json.RawMessage `json:"nodes"`
+			PageInfo *pageInfo         `json:"pageInfo"`
+		} `json:"fields"`
+	} `json:"projectV2"`
+}
+
+// Collect fails closed on identity changes or partial responses; unknown field
+// union types are recorded as unsupported instead of being called complete.
+func Collect(ctx context.Context, source Source, scope Scope, principal string) (Snapshot, error) {
+	if source == nil || !strings.EqualFold(source.Host(), scope.Host) || scope.Number < 1 || scope.OwnerType != "organization" && scope.OwnerType != "user" {
+		return Snapshot{}, fail("SCOPE_INVALID")
+	}
+	if _, err := github.New(github.Config{Host: scope.Host, Owner: scope.Owner, OwnerType: scope.OwnerType, Projects: []int{scope.Number}}); err != nil {
+		return Snapshot{}, fail("SCOPE_INVALID")
+	}
+	n, err := strconv.ParseUint(principal, 10, 63)
+	if err != nil || n == 0 || strconv.FormatUint(n, 10) != principal {
+		return Snapshot{}, fail("SOURCE_PRINCIPAL_MISMATCH")
+	}
+	result := Snapshot{Fields: []Field{}, UnsupportedFieldTypes: []string{}, Status: "complete"}
+	seenIDs := map[string]bool{}
+	seenCursors := map[string]bool{}
+	after := ""
+	size := 0
+	for page := 0; page < 10000; page++ {
+		response, err := source.ProjectSchemaGraphQL(ctx, github.ProjectSchemaRequest{Owner: scope.Owner, Number: scope.Number, After: after})
+		if err != nil {
+			return Snapshot{}, err
+		}
+		if response.Status != 200 || response.Partial || len(response.GraphQLErrors) > 0 || !utf8.Valid(response.Body) {
+			return Snapshot{}, fail("SOURCE_INCOMPLETE")
+		}
+		size += len(response.Body)
+		if size > 64<<20 {
+			return Snapshot{}, fail("SOURCE_LIMIT")
+		}
+		var envelope rawPage
+		if json.Unmarshal(response.Body, &envelope) != nil || envelope.Viewer == nil || string(envelope.Viewer.ID) != principal {
+			return Snapshot{}, fail("SOURCE_PRINCIPAL_MISMATCH")
+		}
+		selected := envelope.User
+		expectedType := "User"
+		if scope.OwnerType == "organization" {
+			selected = envelope.Organization
+			expectedType = "Organization"
+		}
+		if selected == nil {
+			return Snapshot{}, fail("SOURCE_INCOMPLETE")
+		}
+		var ownerFields map[string]json.RawMessage
+		if json.Unmarshal(*selected, &ownerFields) != nil || !fields(ownerFields["projectV2"], "id", "number", "title", "shortDescription", "url", "closed", "createdAt", "updatedAt", "owner", "fields") {
+			return Snapshot{}, fail("SOURCE_INCOMPLETE")
+		}
+		var projectFields map[string]json.RawMessage
+		if json.Unmarshal(ownerFields["projectV2"], &projectFields) != nil || !fields(projectFields["fields"], "nodes", "pageInfo") {
+			return Snapshot{}, fail("SOURCE_INCOMPLETE")
+		}
+		var relationFields map[string]json.RawMessage
+		if json.Unmarshal(projectFields["fields"], &relationFields) != nil || !fields(relationFields["pageInfo"], "hasNextPage", "endCursor") {
+			return Snapshot{}, fail("SOURCE_INCOMPLETE")
+		}
+		var owner rawOwner
+		if json.Unmarshal(*selected, &owner) != nil || owner.Project == nil {
+			return Snapshot{}, fail("SOURCE_INCOMPLETE")
+		}
+		p := owner.Project
+		if !opaque(p.ID) || p.Number != scope.Number || p.Owner == nil || p.Owner.Type != expectedType || !strings.EqualFold(p.Owner.Login, scope.Owner) {
+			return Snapshot{}, fail("SOURCE_SCOPE_MISMATCH")
+		}
+		if !validProjectURL(p.URL, scope) || !textOK(p.Title, 1024, false) || p.Description != nil && !textOK(*p.Description, 4096, true) || p.Closed == nil || !dateTime(p.CreatedAt) || !dateTime(p.UpdatedAt) {
+			return Snapshot{}, fail("SOURCE_INVALID")
+		}
+		created, _ := time.Parse(time.RFC3339Nano, p.CreatedAt)
+		updated, _ := time.Parse(time.RFC3339Nano, p.UpdatedAt)
+		if updated.Before(created) {
+			return Snapshot{}, fail("SOURCE_INCONSISTENT")
+		}
+		if result.ID == "" {
+			result.ID = p.ID
+			result.Number = p.Number
+			result.Owner = p.Owner.Login
+			result.OwnerType = scope.OwnerType
+			result.Title = p.Title
+			result.Description = p.Description
+			result.URL = p.URL
+			result.Closed = *p.Closed
+			result.CreatedAt = p.CreatedAt
+			result.UpdatedAt = p.UpdatedAt
+		} else if result.ID != p.ID || result.Title != p.Title || !sameOptional(result.Description, p.Description) || result.URL != p.URL || result.Closed != *p.Closed || result.CreatedAt != p.CreatedAt || result.UpdatedAt != p.UpdatedAt {
+			return Snapshot{}, fail("SOURCE_INCONSISTENT")
+		}
+		if p.Fields == nil || p.Fields.Nodes == nil || len(p.Fields.Nodes) > 100 || p.Fields.PageInfo == nil || p.Fields.PageInfo.HasNext == nil {
+			return Snapshot{}, fail("SOURCE_INCOMPLETE")
+		}
+		for _, node := range p.Fields.Nodes {
+			if len(result.Fields)+len(result.UnsupportedFieldTypes) >= 10000 {
+				return Snapshot{}, fail("SOURCE_LIMIT")
+			}
+			field, unsupported, e := parseField(node)
+			if e != nil {
+				return Snapshot{}, e
+			}
+			if unsupported {
+				result.Status = "partial"
+				result.UnsupportedFieldTypes = append(result.UnsupportedFieldTypes, field.Type)
+				continue
+			}
+			if seenIDs[field.ID] {
+				return Snapshot{}, fail("SOURCE_INCONSISTENT")
+			}
+			seenIDs[field.ID] = true
+			result.Fields = append(result.Fields, field)
+			if len(result.Fields)+len(result.UnsupportedFieldTypes) > 10000 {
+				return Snapshot{}, fail("SOURCE_LIMIT")
+			}
+		}
+		if !*p.Fields.PageInfo.HasNext {
+			sort.Slice(result.Fields, func(i, j int) bool { return result.Fields[i].ID < result.Fields[j].ID })
+			sort.Strings(result.UnsupportedFieldTypes)
+			return result, nil
+		}
+		if len(p.Fields.Nodes) == 0 || p.Fields.PageInfo.End == nil {
+			return Snapshot{}, fail("SOURCE_INCOMPLETE")
+		}
+		next := *p.Fields.PageInfo.End
+		if !textOK(next, 2048, false) || strings.IndexFunc(next, unicode.IsControl) >= 0 || seenCursors[next] {
+			return Snapshot{}, fail("SOURCE_INCONSISTENT")
+		}
+		seenCursors[next] = true
+		after = next
+	}
+	return Snapshot{}, fail("SOURCE_LIMIT")
+}
+
+type rawField struct {
+	Type          string            `json:"__typename"`
+	ID            string            `json:"id"`
+	Name          string            `json:"name"`
+	DataType      string            `json:"dataType"`
+	CreatedAt     string            `json:"createdAt"`
+	UpdatedAt     string            `json:"updatedAt"`
+	Options       []json.RawMessage `json:"options"`
+	Configuration json.RawMessage   `json:"configuration"`
+}
+
+func parseField(raw json.RawMessage) (Field, bool, error) {
+	if !fields(raw, "__typename") {
+		return Field{}, false, fail("SOURCE_INCOMPLETE")
+	}
+	var f rawField
+	if json.Unmarshal(raw, &f) != nil || !textOK(f.Type, 100, false) {
+		return Field{}, false, fail("SOURCE_INVALID")
+	}
+	for _, c := range f.Type {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_') {
+			return Field{}, false, fail("SOURCE_INVALID")
+		}
+	}
+	switch f.Type {
+	case "ProjectV2Field", "ProjectV2SingleSelectField", "ProjectV2IterationField":
+	default:
+		return Field{Type: f.Type}, true, nil
+	}
+	if !fields(raw, "id", "name", "dataType", "createdAt", "updatedAt") || !opaque(f.ID) || !textOK(f.Name, 512, false) || !textOK(f.DataType, 100, false) || !dateTime(f.CreatedAt) || !dateTime(f.UpdatedAt) {
+		return Field{}, false, fail("SOURCE_INVALID")
+	}
+	switch f.Type {
+	case "ProjectV2SingleSelectField":
+		if f.DataType != "SINGLE_SELECT" {
+			return Field{}, false, fail("SOURCE_INCONSISTENT")
+		}
+	case "ProjectV2IterationField":
+		if f.DataType != "ITERATION" {
+			return Field{}, false, fail("SOURCE_INCONSISTENT")
+		}
+	case "ProjectV2Field":
+		switch f.DataType {
+		case "ASSIGNEES", "LINKED_PULL_REQUESTS", "REVIEWERS", "LABELS", "MILESTONE", "REPOSITORY", "TITLE", "TEXT", "NUMBER", "DATE", "TRACKS", "TRACKED_BY", "ISSUE_TYPE", "PARENT_ISSUE", "SUB_ISSUES_PROGRESS", "CREATED", "UPDATED", "CLOSED":
+		default:
+			return Field{}, false, fail("SOURCE_INCONSISTENT")
+		}
+	}
+	a, _ := time.Parse(time.RFC3339Nano, f.CreatedAt)
+	b, _ := time.Parse(time.RFC3339Nano, f.UpdatedAt)
+	if b.Before(a) {
+		return Field{}, false, fail("SOURCE_INCONSISTENT")
+	}
+	out := Field{ID: f.ID, Name: f.Name, Type: f.Type, DataType: f.DataType, CreatedAt: f.CreatedAt, UpdatedAt: f.UpdatedAt, Options: []Option{}}
+	if f.Type == "ProjectV2SingleSelectField" {
+		if !fields(raw, "options") || f.Options == nil || len(f.Options) > 10000 {
+			return Field{}, false, fail("SOURCE_INCOMPLETE")
+		}
+		seen := map[string]bool{}
+		for _, o := range f.Options {
+			if !fields(o, "id", "name", "color", "description") || nullField(o, "description") {
+				return Field{}, false, fail("SOURCE_INCOMPLETE")
+			}
+			var v Option
+			if json.Unmarshal(o, &v) != nil || !opaque(v.ID) || !textOK(v.Name, 512, false) || !textOK(v.Color, 100, false) || !textOK(v.Description, 4096, true) || seen[v.ID] {
+				return Field{}, false, fail("SOURCE_INVALID")
+			}
+			seen[v.ID] = true
+			out.Options = append(out.Options, v)
+		}
+		sort.Slice(out.Options, func(i, j int) bool { return out.Options[i].ID < out.Options[j].ID })
+	}
+	if f.Type == "ProjectV2IterationField" {
+		if !fields(f.Configuration, "duration", "startDay", "iterations", "completedIterations") {
+			return Field{}, false, fail("SOURCE_INCOMPLETE")
+		}
+		var c struct {
+			Duration   *int              `json:"duration"`
+			StartDay   *int              `json:"startDay"`
+			Iterations []json.RawMessage `json:"iterations"`
+			Completed  []json.RawMessage `json:"completedIterations"`
+		}
+		if json.Unmarshal(f.Configuration, &c) != nil || c.Duration == nil || *c.Duration < 1 || *c.Duration > 3660 || c.StartDay == nil || *c.StartDay < 0 || *c.StartDay > 7 || c.Iterations == nil || c.Completed == nil || len(c.Iterations)+len(c.Completed) > 10000 {
+			return Field{}, false, fail("SOURCE_INVALID")
+		}
+		out.Configuration = &IterationConfig{Duration: *c.Duration, StartDay: *c.StartDay, Iterations: []Iteration{}}
+		seen := map[string]bool{}
+		for kind, list := range [][]json.RawMessage{c.Iterations, c.Completed} {
+			for _, item := range list {
+				if !fields(item, "id", "title", "startDate", "duration") {
+					return Field{}, false, fail("SOURCE_INCOMPLETE")
+				}
+				var v struct {
+					ID, Title string
+					Start     string `json:"startDate"`
+					Duration  *int   `json:"duration"`
+				}
+				if json.Unmarshal(item, &v) != nil || !opaque(v.ID) || !textOK(v.Title, 512, false) || v.Duration == nil || *v.Duration < 1 || *v.Duration > 3660 || seen[v.ID] {
+					return Field{}, false, fail("SOURCE_INVALID")
+				}
+				start, err := time.Parse("2006-01-02", v.Start)
+				if err != nil {
+					return Field{}, false, fail("SOURCE_INVALID")
+				}
+				seen[v.ID] = true
+				out.Configuration.Iterations = append(out.Configuration.Iterations, Iteration{ID: v.ID, Title: v.Title, Start: v.Start, EndExclusive: start.AddDate(0, 0, *v.Duration).Format("2006-01-02"), Duration: *v.Duration, Completed: kind == 1})
+			}
+		}
+		sort.Slice(out.Configuration.Iterations, func(i, j int) bool { return out.Configuration.Iterations[i].ID < out.Configuration.Iterations[j].ID })
+	}
+	return out, false, nil
+}

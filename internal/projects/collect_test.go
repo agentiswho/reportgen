@@ -1,0 +1,105 @@
+package projects
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/agentiswho/reportgen/internal/github"
+)
+
+type fakeSource struct {
+	pages []github.Response
+	calls []github.ProjectSchemaRequest
+}
+
+func (*fakeSource) Host() string { return "github.com" }
+func (f *fakeSource) ProjectSchemaGraphQL(_ context.Context, r github.ProjectSchemaRequest) (github.Response, error) {
+	f.calls = append(f.calls, r)
+	if len(f.calls) > len(f.pages) {
+		return github.Response{}, fmt.Errorf("unexpected call")
+	}
+	return f.pages[len(f.calls)-1], nil
+}
+func page(ownerType, owner, viewer, id, nodes string, next bool, cursor string) github.Response {
+	end := "null"
+	if cursor != "" {
+		end = fmt.Sprintf("%q", cursor)
+	}
+	root, typ := "user", "User"
+	if ownerType == "organization" {
+		root, typ = "organization", "Organization"
+	}
+	body := fmt.Sprintf(`{"viewer":{"databaseId":%s},%q:{"projectV2":{"id":%q,"number":7,"title":"Roadmap","shortDescription":null,"url":"https://github.com/%s/example/projects/7","closed":false,"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z","owner":{"__typename":%q,"login":%q},"fields":{"nodes":%s,"pageInfo":{"hasNextPage":%t,"endCursor":%s}}}}}`, viewer, root, id, map[string]string{"user": "users", "organization": "orgs"}[ownerType], typ, owner, nodes, next, end)
+	return github.Response{Status: 200, Body: []byte(body)}
+}
+
+const selectField = `{"__typename":"ProjectV2SingleSelectField","id":"fieldA","name":"Stage","dataType":"SINGLE_SELECT","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z","options":[{"id":"optionA","name":"Ready","color":"BLUE","description":""},{"id":"optionB","name":"Done","color":"GREEN","description":""}]}`
+const iterationField = `{"__typename":"ProjectV2IterationField","id":"fieldB","name":"Cycle","dataType":"ITERATION","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z","configuration":{"duration":14,"startDay":1,"iterations":[{"id":"iterA","title":"Current","startDate":"2026-01-01","duration":14}],"completedIterations":[{"id":"iterB","title":"Previous","startDate":"2025-12-18","duration":14}]}}`
+
+func TestCollectProjectFieldsPaginationAndIterations(t *testing.T) {
+	f := &fakeSource{pages: []github.Response{page("user", "example", "100", "projectA", "["+selectField+"]", true, "next"), page("user", "example", "100", "projectA", "["+iterationField+"]", false, "")}}
+	got, err := Collect(context.Background(), f, Scope{Host: "github.com", Owner: "example", OwnerType: "user", Number: 7}, "100")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "complete" || got.Description != nil || len(got.Fields) != 2 || len(got.Fields[0].Options) != 2 || len(got.Fields[1].Configuration.Iterations) != 2 || got.Fields[1].Configuration.Iterations[0].EndExclusive != "2026-01-15" || f.calls[1].After != "next" {
+		t.Fatal("schema or pagination lost")
+	}
+}
+func TestCollectionRejectsPartialOrChangedIdentity(t *testing.T) {
+	first := page("organization", "example", "100", "projectA", "["+selectField+"]", true, "next")
+	for _, next := range []github.Response{page("organization", "example", "101", "projectA", "[]", false, ""), page("organization", "example", "100", "projectB", "[]", false, ""), page("organization", "other", "100", "projectA", "[]", false, ""), {Status: 200, Partial: true}, {Status: 200, GraphQLErrors: []github.GraphQLError{{Type: "FORBIDDEN"}}}} {
+		f := &fakeSource{pages: []github.Response{first, next}}
+		if _, err := Collect(context.Background(), f, Scope{Host: "github.com", Owner: "example", OwnerType: "organization", Number: 7}, "100"); err == nil {
+			t.Fatal("incomplete or changed source accepted")
+		}
+	}
+	missing := first
+	missing.Body = []byte(strings.Replace(string(first.Body), `,"endCursor":"next"`, "", 1))
+	f := &fakeSource{pages: []github.Response{missing}}
+	if _, err := Collect(context.Background(), f, Scope{Host: "github.com", Owner: "example", OwnerType: "organization", Number: 7}, "100"); err == nil {
+		t.Fatal("missing page cursor accepted")
+	}
+}
+func TestUnknownFieldTypeIsExplicitlyPartial(t *testing.T) {
+	f := &fakeSource{pages: []github.Response{page("user", "example", "100", "projectA", `[{"__typename":"ProjectV2MultiSelectField"}]`, false, "")}}
+	got, err := Collect(context.Background(), f, Scope{Host: "github.com", Owner: "example", OwnerType: "user", Number: 7}, "100")
+	if err != nil || got.Status != "partial" || len(got.UnsupportedFieldTypes) != 1 || got.UnsupportedFieldTypes[0] != "ProjectV2MultiSelectField" {
+		t.Fatal("unsupported field type hidden")
+	}
+}
+
+func TestProjectURLAndOptionNullFailClosed(t *testing.T) {
+	good := page("user", "example", "100", "projectA", "["+selectField+"]", false, "")
+	badURL := good
+	badURL.Body = []byte(strings.Replace(string(good.Body), "/users/example/projects/7", "/users/other/projects/7", 1))
+	badNull := good
+	badNull.Body = []byte(strings.Replace(string(good.Body), `"description":""`, `"description":null`, 1))
+	for _, response := range []github.Response{badURL, badNull} {
+		f := &fakeSource{pages: []github.Response{response}}
+		if _, err := Collect(context.Background(), f, Scope{Host: "github.com", Owner: "example", OwnerType: "user", Number: 7}, "100"); err == nil {
+			t.Fatal("invalid value accepted")
+		}
+	}
+}
+func TestUnsupportedFieldsRespectTotalLimit(t *testing.T) {
+	f := &fakeSource{}
+	nodes := `[` + strings.TrimSuffix(strings.Repeat(`{"__typename":"UnknownType"},`, 100), ",") + `]`
+	for i := 0; i < 101; i++ {
+		f.pages = append(f.pages, page("user", "example", "100", "projectA", nodes, i < 100, fmt.Sprintf("cursor%d", i)))
+	}
+	if _, err := Collect(context.Background(), f, Scope{Host: "github.com", Owner: "example", OwnerType: "user", Number: 7}, "100"); err == nil {
+		t.Fatal("unknown fields exceeded bound")
+	}
+}
+
+func TestContradictoryFieldTypeIsRejected(t *testing.T) {
+	for _, field := range []string{strings.Replace(selectField, `"dataType":"SINGLE_SELECT"`, `"dataType":"ITERATION"`, 1), strings.Replace(iterationField, `"dataType":"ITERATION"`, `"dataType":"SINGLE_SELECT"`, 1)} {
+		f := &fakeSource{pages: []github.Response{page("user", "example", "100", "projectA", "["+field+"]", false, "")}}
+		if _, err := Collect(context.Background(), f, Scope{Host: "github.com", Owner: "example", OwnerType: "user", Number: 7}, "100"); err == nil {
+			t.Fatal("contradictory field type accepted")
+		}
+	}
+}
