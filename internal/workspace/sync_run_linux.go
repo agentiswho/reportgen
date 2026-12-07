@@ -97,7 +97,12 @@ func issueSyncConfigDigest(s *issueStore) ([32]byte, error) {
 	return sha256.Sum256(data), nil
 }
 
-func sourcePrincipalTx(ctx context.Context, s *issueStore, tx *sql.Tx) (string, error) {
+type syncQuery interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func sourcePrincipalTx(ctx context.Context, s *issueStore, tx syncQuery) (string, error) {
 	if err := s.checkScope(ctx, tx); err != nil {
 		return "", err
 	}
@@ -113,7 +118,7 @@ func sourcePrincipalTx(ctx context.Context, s *issueStore, tx *sql.Tx) (string, 
 	}
 	return principal.String, nil
 }
-func selectedSyncRepository(ctx context.Context, tx *sql.Tx, owner, repo string) (string, error) {
+func selectedSyncRepository(ctx context.Context, tx syncQuery, owner, repo string) (string, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT `+syncText("id", 19)+` FROM issue_repositories WHERE owner=? COLLATE NOCASE AND name=? COLLATE NOCASE LIMIT 2`, owner, repo)
 	if err != nil {
 		return "", sqliteError(err)

@@ -1,0 +1,87 @@
+//go:build linux
+
+package workspace
+
+import (
+	"context"
+	"os"
+	"sync"
+
+	"github.com/agentiswho/reportgen/internal/issues"
+	"golang.org/x/sys/unix"
+)
+
+// issueSyncLease is held for an entire resource run, including network work.
+// Recovery may only be added once every production sync entry point uses this
+// lease; the existing private run primitives do not yet acquire it.
+// Its lock file must never be removed or replaced by workspace maintenance.
+// Like the workspace itself, the lock assumes the owning OS user is trusted.
+type issueSyncLease struct {
+	file                      *os.File
+	workspaceID, repositoryID string
+	principalID               string
+	closeOnce                 sync.Once
+}
+
+func (l *issueSyncLease) close() {
+	if l != nil {
+		l.closeOnce.Do(func() {
+			if l.file != nil {
+				unlockFile(l.file)
+				l.file.Close()
+			}
+		})
+	}
+}
+
+func acquireIssueSyncLease(ctx context.Context, opts Options, repository string) (_ *issueSyncLease, err error) {
+	// Do not recover a journal before checking the source principal. A pending
+	// journal must be handled through the separate authorized recovery path.
+	s, err := openIssueStoreMode(ctx, opts, false, false)
+	if err != nil {
+		return nil, err
+	}
+	defer s.close()
+	if !s.allowed(issues.Repository{Owner: s.scope.Owner, Name: repository}) {
+		return nil, failure("WORKSPACE_SCOPE_MISMATCH")
+	}
+	conn, err := s.db.db.Conn(ctx)
+	if err != nil {
+		return nil, sqliteError(err)
+	}
+	defer conn.Close()
+	if _, err = conn.ExecContext(ctx, "BEGIN"); err != nil {
+		return nil, sqliteError(err)
+	}
+	defer conn.ExecContext(context.Background(), "ROLLBACK")
+	principal, err := sourcePrincipalTx(ctx, s, conn)
+	if err != nil {
+		return nil, err
+	}
+	repositoryID, err := selectedSyncRepository(ctx, conn, s.scope.Owner, repository)
+	if err != nil {
+		return nil, err
+	}
+	// repositoryID is validated as a positive decimal ID before forming a path.
+	if !validIssueID(repositoryID) {
+		return nil, failure("DATABASE_ERROR")
+	}
+	f, err := openFileAt(s.store, ".sync-issues-"+repositoryID+".lock", unix.O_CREAT|unix.O_RDWR, 0o600, true)
+	if err != nil {
+		return nil, failure("PATH_NOT_ALLOWED")
+	}
+	if err = lockFile(f); err != nil {
+		f.Close()
+		return nil, err
+	}
+	lease := &issueSyncLease{file: f, workspaceID: s.id, repositoryID: repositoryID, principalID: principal}
+	defer func() {
+		if err != nil {
+			lease.close()
+		}
+	}()
+	if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return nil, sqliteError(err)
+	}
+	return lease, nil
+}
