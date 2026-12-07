@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -360,6 +361,62 @@ esac`)
 				t.Fatalf("invalid health: %+v", health)
 			}
 		})
+	}
+}
+
+func TestProbeVersionDoesNotReadAuthentication(t *testing.T) {
+	c, err := New(Config{Host: "github.com", Owner: "example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(t.TempDir(), "network")
+	t.Setenv("REPORTGEN_FAKE_MARKER", marker)
+	c.gh = fakeGH(t, `if [ "$1" = "--version" ]; then printf 'gh version 2.106.1 (synthetic)\n'; else printf invoked > "$REPORTGEN_FAKE_MARKER"; fi`)
+	health, err := c.ProbeVersion(context.Background())
+	if err != nil || health.Capabilities["gh"] != Supported || health.Capabilities["authentication"] != Unknown {
+		t.Fatalf("probe classification: %+v %v", health, err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("probe accessed authentication")
+	}
+}
+
+func TestProbeVersionDisablesTelemetry(t *testing.T) {
+	c, err := New(Config{Host: "github.com", Owner: "example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GH_TELEMETRY", "log")
+	c.gh = fakeGH(t, `if [ "$GH_TELEMETRY" != "0" ]; then exit 3; fi; printf 'gh version 2.106.1 (synthetic)\n'`)
+	if _, err := c.ProbeVersion(context.Background()); err != nil {
+		t.Fatalf("telemetry was not disabled: %v", err)
+	}
+}
+
+func TestProbeInstalledCLIDoesNotWriteTelemetryState(t *testing.T) {
+	gh, err := exec.LookPath("gh")
+	if err != nil {
+		t.Skip("GitHub CLI is not installed")
+	}
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	t.Setenv("GH_CONFIG_DIR", t.TempDir())
+	t.Setenv("GH_TELEMETRY", "log")
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("GH_ENTERPRISE_TOKEN", "")
+	t.Setenv("GITHUB_ENTERPRISE_TOKEN", "")
+	c, err := New(Config{Host: "github.com", Owner: "example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.gh = gh
+	if _, err := c.ProbeVersion(context.Background()); err != nil && code(err) != "GH_UNSUPPORTED_VERSION" {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(state)
+	if err != nil || len(entries) != 0 {
+		t.Fatal("version probe created telemetry state")
 	}
 }
 

@@ -37,6 +37,91 @@ func cleanConfigEnvironment(t *testing.T) {
 	}
 }
 
+func TestInspectDoesNotRecoverOrChangeJournal(t *testing.T) {
+	cleanConfigEnvironment(t)
+	ctx := context.Background()
+	dir := privateDir(t)
+	created, err := Initialize(ctx, Options{Path: dir, Owner: "example", OwnerType: "organization"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Inspect(ctx, Options{Path: dir})
+	if err != nil || got.WorkspaceID != created.WorkspaceID {
+		t.Fatalf("inspection: %+v %v", got, err)
+	}
+	journal := filepath.Join(dir, ".reportgen", "store", databaseName+"-journal")
+	contents := []byte("synthetic journal")
+	if err := os.WriteFile(journal, contents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Inspect(ctx, Options{Path: dir}); Code(err) != "DATABASE_RECOVERY_REQUIRED" {
+		t.Fatalf("expected recovery warning: %v", err)
+	}
+	after, err := os.ReadFile(journal)
+	if err != nil || !bytes.Equal(contents, after) {
+		t.Fatal("inspection modified the journal")
+	}
+}
+
+func TestInspectReportsExclusiveWriterAsBusy(t *testing.T) {
+	cleanConfigEnvironment(t)
+	ctx := context.Background()
+	dir := privateDir(t)
+	if _, err := Initialize(ctx, Options{Path: dir, Owner: "example", OwnerType: "organization"}); err != nil {
+		t.Fatal(err)
+	}
+	store, err := os.OpenRoot(filepath.Join(dir, ".reportgen", "store"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	db, err := openDatabase(ctx, store, false, 20*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.db.ExecContext(ctx, "BEGIN EXCLUSIVE"); err != nil {
+		t.Fatal(err)
+	}
+	defer db.db.ExecContext(ctx, "ROLLBACK")
+	if _, err := Inspect(ctx, Options{Path: dir}); Code(err) != "WORKSPACE_BUSY" {
+		t.Fatalf("exclusive writer not reported: %v", err)
+	}
+}
+
+func TestInspectActiveWriterWithJournalIsBusy(t *testing.T) {
+	cleanConfigEnvironment(t)
+	ctx := context.Background()
+	dir := privateDir(t)
+	if _, err := Initialize(ctx, Options{Path: dir, Owner: "example", OwnerType: "organization"}); err != nil {
+		t.Fatal(err)
+	}
+	store, err := os.OpenRoot(filepath.Join(dir, ".reportgen", "store"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	db, err := openDatabase(ctx, store, false, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	tx, err := db.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, "UPDATE workspace SET created_at=created_at || 'x'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".reportgen", "store", databaseName+"-journal")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Inspect(ctx, Options{Path: dir}); Code(err) != "WORKSPACE_BUSY" {
+		t.Fatalf("active writer not reported: %v", err)
+	}
+}
+
 func TestWorkspaceUpgradeRollbackAndReopen(t *testing.T) {
 	cleanConfigEnvironment(t)
 	ctx := context.Background()
@@ -210,6 +295,25 @@ func TestWorkspaceShowRecoversHotJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = cmd.Wait()
+	beforeDB, err := os.ReadFile(filepath.Join(storePath, databaseName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeJournal, err := os.ReadFile(filepath.Join(storePath, databaseName+"-journal"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Inspect(context.Background(), Options{Path: dir}); Code(err) != "DATABASE_RECOVERY_REQUIRED" {
+		t.Fatalf("hot journal inspection: %v", err)
+	}
+	afterDB, err := os.ReadFile(filepath.Join(storePath, databaseName))
+	if err != nil || !bytes.Equal(beforeDB, afterDB) {
+		t.Fatal("inspection changed database before recovery")
+	}
+	afterJournal, err := os.ReadFile(filepath.Join(storePath, databaseName+"-journal"))
+	if err != nil || !bytes.Equal(beforeJournal, afterJournal) {
+		t.Fatal("inspection changed hot journal")
+	}
 	shown, err := Show(context.Background(), Options{Path: dir})
 	if err != nil || shown.WorkspaceID != created.WorkspaceID {
 		t.Fatalf("workspace recovery: %v", err)

@@ -297,7 +297,7 @@ func (c *Client) runInput(ctx context.Context, input []byte, args ...string) (ex
 	if input != nil {
 		cmd.Stdin = bytes.NewReader(input)
 	}
-	cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GH_NO_EXTENSION_UPDATE_NOTIFIER=1", "GH_DEBUG=", "GH_FORCE_TTY=", "NO_COLOR=1", "TERM=dumb")
+	cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GH_NO_EXTENSION_UPDATE_NOTIFIER=1", "GH_DEBUG=", "GH_FORCE_TTY=", "GH_TELEMETRY=0", "NO_COLOR=1", "TERM=dumb")
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.WaitDelay = 2 * time.Second
 	err := cmd.Run()
@@ -540,6 +540,38 @@ type Health struct {
 }
 
 var ghVersion = regexp.MustCompile(`^gh version ([0-9]+)\.([0-9]+)\.([0-9]+)(?:\s|$)`)
+
+// ProbeVersion checks the local CLI independently of workspace configuration.
+func ProbeVersion(ctx context.Context) (Health, error) {
+	c := &Client{gh: "gh", config: Config{Timeout: 30 * time.Second, MaxStdout: 4 << 20, MaxStderr: 64 << 10}}
+	return c.ProbeVersion(ctx)
+}
+
+// ProbeVersion verifies the installed CLI without contacting GitHub or changing authentication.
+func (c *Client) ProbeVersion(ctx context.Context) (Health, error) {
+	h := Health{Capabilities: map[string]Capability{"gh": Unknown, "authentication": Unknown}}
+	version, err := c.run(ctx, "--version")
+	if err != nil {
+		return h, err
+	}
+	match := ghVersion.FindSubmatch(version.stdout)
+	if version.exitCode != 0 || match == nil {
+		return h, &Error{Code: "GH_RESPONSE_INVALID"}
+	}
+	major, e1 := strconv.Atoi(string(match[1]))
+	minor, e2 := strconv.Atoi(string(match[2]))
+	patch, e3 := strconv.Atoi(string(match[3]))
+	if e1 != nil || e2 != nil || e3 != nil {
+		return h, &Error{Code: "GH_RESPONSE_INVALID"}
+	}
+	if major != 2 || minor < 106 || minor == 106 && patch < 1 {
+		h.Capabilities["gh"] = Unsupported
+		return h, &Error{Code: "GH_UNSUPPORTED_VERSION"}
+	}
+	h.Version = fmt.Sprintf("%d.%d.%d", major, minor, patch)
+	h.Capabilities["gh"] = Supported
+	return h, nil
+}
 
 // Check verifies the CLI and active principal without extracting credentials.
 func (c *Client) Check(ctx context.Context) (Health, error) {

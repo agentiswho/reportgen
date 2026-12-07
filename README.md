@@ -31,3 +31,4 @@ The CLI and future MCP adapter are intended to call shared application services;
 
 See [configuration](docs/configuration.md) for supported fields, precedence, security restrictions and examples.
 See [workspaces](docs/workspaces.md) for local storage, recovery and platform limits.
+See [feature diagnostics](docs/doctor.md) for independent prerequisite checks.
