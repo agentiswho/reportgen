@@ -18,3 +18,7 @@ Return `APPROVED` when required scope/evidence is sufficient and no blocking fin
 Independent verification means reproducing relevant acceptance checks or inspecting traceable results/CI for the actual revision; do not simply repeat the author's claim. The same independent reviewer may supply this evidence; a second testing handoff is not automatically required. Material fixes need review of affected changes before relying on approval. If independence is unavailable, report the missing gate and leave final acceptance pending; self-checks remain useful evidence.
 
 Use the PR review or a concise record based on REVIEW.md; do not duplicate both by default. Review approval does not grant merge/release authority or prove integration.
+
+## After the review decision
+
+For `CHANGES_REQUESTED` or `BLOCKED`, identify the correction or missing evidence and leave acceptance/merge pending. For `APPROVED`, record the reviewed revision, verification and any non-blocking findings, then route the change to the integration owner through the [PR and merge flow](git.md#deliver-approved-changes). Under the owner's standing authorization, that owner creates or updates an English PR targeting `main` and merges after the live PR gates pass, without another permission request. If the reviewer is also assigned integration, they may perform those delivery steps while preserving independence from authorship. New material edits require review before using the approval again.
