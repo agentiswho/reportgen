@@ -34,7 +34,7 @@ func TestPolicyRepositoryQueryFailsClosedOnStaleVisibility(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy := "\nsecurity:\n  disclosure:\n    audiences:\n      internal:\n        query:\n          allowed: true\n          private_repositories: false\n          fields:\n            full: [repository.id, repository.url]\n"
+	policy := "\nsecurity:\n  disclosure:\n    audiences:\n      internal:\n        query:\n          allowed: true\n          private_repositories: false\n          fields:\n            full: [repository.id, repository.name, repository.owner]\n"
 	if err = os.WriteFile(path, append(base, []byte(policy)...), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -48,11 +48,11 @@ func TestPolicyRepositoryQueryFailsClosedOnStaleVisibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err := QueryPolicyRepositories(ctx, Options{Path: dir}, saved.RunID, 1)
-	if err != nil || len(out.Items) != 1 || !out.HasMore || out.Items[0].ID == nil || *out.Items[0].ID != "101" || out.Items[0].Name != nil || out.Items[0].URL != nil || out.RunID == nil || *out.RunID != saved.RunID || out.ObservedAt == nil {
+	if err != nil || len(out.Items) != 1 || !out.HasMore || out.Items[0].ID == nil || *out.Items[0].ID != "101" || out.Items[0].Name == nil || *out.Items[0].Name != "app-public" || out.Items[0].URL != nil || out.RunID == nil || *out.RunID != saved.RunID || out.ObservedAt == nil {
 		t.Fatal("permitted repository projection failed")
 	}
 	raw, err := json.Marshal(out)
-	if err != nil || strings.Contains(string(raw), "CONFIDENTIAL_") || strings.Contains(string(raw), "app-public") || strings.Contains(string(raw), "github.com") {
+	if err != nil || strings.Contains(string(raw), "CONFIDENTIAL_") || strings.Contains(string(raw), "github.com") {
 		t.Fatal("denied metadata leaked")
 	}
 	var doc, value any
@@ -130,8 +130,20 @@ func TestPolicyRepositoryQueryRejectsForgedURL(t *testing.T) {
 	}
 	db.Close()
 	root.Close()
+	if out, err := QueryPolicyRepositories(ctx, Options{Path: dir}, saved.RunID, 10); err != nil || len(out.Items) != 1 || out.Items[0].Visibility != nil {
+		t.Fatal("denied visibility affected result", err)
+	}
+	path := filepath.Join(dir, "reportgen.yaml")
+	config, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config = []byte(strings.Replace(string(config), "repository.owner, repository.url]", "repository.owner, repository.url, repository.visibility]", 1))
+	if err = os.WriteFile(path, config, 0600); err != nil {
+		t.Fatal(err)
+	}
 	if out, err := QueryPolicyRepositories(ctx, Options{Path: dir}, saved.RunID, 10); Code(err) != "DATABASE_ERROR" || len(out.Items) != 0 {
-		t.Fatal("unknown retained visibility silently omitted")
+		t.Fatal("invalid disclosed visibility accepted")
 	}
 }
 
@@ -171,5 +183,88 @@ func TestPublicOnlyQueryDoesNotRevealPrivateOnlyRun(t *testing.T) {
 	after, e := QueryPolicyRepositories(ctx, Options{Path: dir}, "", 10)
 	if Code(e) != "POLICY_VISIBILITY_UNKNOWN" || len(after.Items) != 0 {
 		t.Fatal("private-only run leaked")
+	}
+}
+
+func TestDeniedRepositoryFieldsDoNotAffectQueryOrDiagnostics(t *testing.T) {
+	cleanConfigEnvironment(t)
+	ctx := context.Background()
+	dir := privateDir(t)
+	if _, err := Initialize(ctx, Options{Path: dir, Owner: "example", OwnerType: "organization", Repositories: []string{"app*"}}); err != nil {
+		t.Fatal(err)
+	}
+	source := repositorySnapshot("app-one")
+	source.Repositories = append(source.Repositories, repositories.Repository{ID: "102", Owner: "example", Name: "app-two", URL: "https://github.com/example/app-two", Visibility: "private"})
+	saved, err := SaveRepositories(ctx, Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}, source, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "reportgen.yaml")
+	base, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := "\nsecurity:\n  disclosure:\n    audiences:\n      internal:\n        query:\n          allowed: true\n          private_repositories: true\n          fields:\n            full: [repository.id, repository.name, repository.owner]\n"
+	if err = os.WriteFile(path, append(base, []byte(policy)...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := QueryPolicyRepositories(ctx, Options{Path: dir}, saved.RunID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(filepath.Join(dir, ".reportgen", "store"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := openDatabase(ctx, root, false, time.Second)
+	if err != nil {
+		root.Close()
+		t.Fatal(err)
+	}
+	if _, err = db.db.ExecContext(ctx, `PRAGMA ignore_check_constraints=ON`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.db.ExecContext(ctx, `UPDATE repository_run_items SET url=?,visibility='unknown',archived=77`, strings.Repeat("x", 4096)); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	root.Close()
+	after, err := QueryPolicyRepositories(ctx, Options{Path: dir}, saved.RunID, 1)
+	if err != nil {
+		t.Fatal("denied field affected result", err)
+	}
+	a, _ := json.Marshal(before)
+	b, _ := json.Marshal(after)
+	if string(a) != string(b) {
+		t.Fatal("denied field affected output")
+	}
+}
+
+func TestPolicyRepositoryQueryRequiresIdentityGrants(t *testing.T) {
+	cleanConfigEnvironment(t)
+	ctx := context.Background()
+	dir := privateDir(t)
+	if _, err := Initialize(ctx, Options{Path: dir, Owner: "example", OwnerType: "organization", Repositories: []string{"app"}}); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := SaveRepositories(ctx, Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}, repositorySnapshot("app"), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "reportgen.yaml")
+	base, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fields := range []string{"repository.name, repository.owner", "repository.id, repository.owner", "repository.id, repository.name"} {
+		policy := "\nsecurity:\n  disclosure:\n    audiences:\n      internal:\n        query:\n          allowed: true\n          private_repositories: true\n          fields:\n            full: [" + fields + "]\n"
+		if err = os.WriteFile(path, append(base, []byte(policy)...), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, run := range []string{saved.RunID, strings.Repeat("0", 32)} {
+			if out, err := QueryPolicyRepositories(ctx, Options{Path: dir}, run, 1); Code(err) != "POLICY_DENIED" || len(out.Items) != 0 {
+				t.Fatal("hidden repository identity could be probed", err)
+			}
+		}
 	}
 }

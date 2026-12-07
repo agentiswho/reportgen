@@ -36,7 +36,7 @@ func TestCLIUsesPolicyFilteredIssueQuery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = file.WriteString("\nsecurity:\n  disclosure:\n    audiences:\n      internal:\n        query:\n          allowed: true\n          private_repositories: true\n          fields:\n            full: [issue.id, issue.title, repository.name]\n")
+	_, err = file.WriteString("\nsecurity:\n  disclosure:\n    audiences:\n      internal:\n        query:\n          allowed: true\n          private_repositories: true\n          fields:\n            full: [issue.id, issue.number, issue.title, repository.name, repository.id, repository.owner]\n")
 	file.Close()
 	if err != nil {
 		t.Fatal(err)
@@ -73,7 +73,7 @@ func TestCLIUsesPolicyFilteredRepositoryQuery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = file.WriteString("\nsecurity:\n  disclosure:\n    audiences:\n      internal:\n        query:\n          allowed: true\n          private_repositories: true\n          fields:\n            full: [repository.id]\n")
+	_, err = file.WriteString("\nsecurity:\n  disclosure:\n    audiences:\n      internal:\n        query:\n          allowed: true\n          private_repositories: true\n          fields:\n            full: [repository.id, repository.name, repository.owner]\n")
 	file.Close()
 	if err != nil {
 		t.Fatal(err)
@@ -141,7 +141,7 @@ func main(){if len(os.Args)>1&&os.Args[1]=="--version"{fmt.Println("gh version 2
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = file.WriteString("\nsecurity:\n  disclosure:\n    audiences:\n      internal:\n        collect:\n          allowed: true\n          private_repositories: true\n        query:\n          allowed: true\n          private_repositories: true\n          fields:\n            full: [issue.id, issue.title, repository.name]\n")
+	_, err = file.WriteString("\nsecurity:\n  disclosure:\n    audiences:\n      internal:\n        collect:\n          allowed: true\n          private_repositories: true\n        query:\n          allowed: true\n          private_repositories: true\n          fields:\n            full: [issue.id, issue.number, issue.title, repository.name, repository.id, repository.owner]\n")
 	file.Close()
 	if err != nil {
 		t.Fatal(err)

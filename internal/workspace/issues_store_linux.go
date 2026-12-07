@@ -169,17 +169,27 @@ func (s *issueStore) allowed(repo issues.Repository) bool {
 func (s *issueStore) checkScope(ctx context.Context, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }) error {
-	var id, scope string
-	var principal sql.NullString
-	if err := q.QueryRowContext(ctx, "SELECT w.id,s.scope_json,s.principal_id FROM workspace w JOIN source_scope s ON s.workspace_id=w.id").Scan(&id, &scope, &principal); err != nil {
+	expected, err := json.Marshal(s.scope)
+	if err != nil {
+		return failure("WORKSPACE_SCOPE_MISMATCH")
+	}
+	var id, scope, principal sql.NullString
+	var oversizedPrincipal int
+	if err := q.QueryRowContext(ctx, `SELECT CASE WHEN length(CAST(w.id AS BLOB))<=32 THEN w.id END,
+ CASE WHEN length(CAST(s.scope_json AS BLOB))<=? THEN s.scope_json END,
+ CASE WHEN length(CAST(s.principal_id AS BLOB))<=19 THEN s.principal_id END,
+ CASE WHEN s.principal_id IS NOT NULL AND length(CAST(s.principal_id AS BLOB))>19 THEN 1 ELSE 0 END
+ FROM workspace w JOIN source_scope s ON s.workspace_id=w.id`, len(expected)).Scan(&id, &scope, &principal, &oversizedPrincipal); err != nil {
 		return failure("DATABASE_ERROR")
 	}
-	if id != s.id {
+	if !id.Valid || id.String != s.id {
 		return failure("WORKSPACE_ID_MISMATCH")
 	}
-	expected, err := json.Marshal(s.scope)
-	if err != nil || scope != string(expected) {
+	if !scope.Valid || scope.String != string(expected) {
 		return failure("WORKSPACE_SCOPE_MISMATCH")
+	}
+	if oversizedPrincipal != 0 {
+		return failure("DATABASE_ERROR")
 	}
 	if s.observed != nil && principal.Valid && principal.String != *s.observed {
 		return failure("WORKSPACE_PRINCIPAL_MISMATCH")

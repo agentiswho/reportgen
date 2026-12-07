@@ -48,7 +48,7 @@ func QueryPolicyRepositories(ctx context.Context, opts Options, run string, limi
 		return PolicyRepositoryDataset{}, err
 	}
 	var principal sql.NullString
-	if err = tx.QueryRowContext(ctx, "SELECT principal_id FROM source_scope WHERE workspace_id=?", s.id).Scan(&principal); err != nil {
+	if err = tx.QueryRowContext(ctx, "SELECT CASE WHEN length(CAST(principal_id AS BLOB))<=19 THEN principal_id END FROM source_scope WHERE workspace_id=?", s.id).Scan(&principal); err != nil {
 		return PolicyRepositoryDataset{}, sqliteError(err)
 	}
 	if !principal.Valid || !validIssueID(principal.String) {
@@ -71,23 +71,27 @@ func QueryPolicyRepositories(ctx context.Context, opts Options, run string, limi
 		return PolicyRepositoryDataset{}, failure("POLICY_DENIED")
 	}
 	wanted := map[disclosure.Field]bool{}
-	anyField := false
 	for _, field := range []disclosure.Field{disclosure.RepositoryID, disclosure.RepositoryName, disclosure.RepositoryOwner, disclosure.RepositoryURL, disclosure.RepositoryVisibility, disclosure.RepositoryArchived} {
 		wanted[field], err = policy.AllowsField(field)
 		if err != nil {
 			return PolicyRepositoryDataset{}, failure("POLICY_DENIED")
 		}
-		anyField = anyField || wanted[field]
-	}
-	if !anyField {
-		return PolicyRepositoryDataset{}, failure("POLICY_DENIED")
 	}
 	// A retained public observation does not prove the repository is still public.
 	if !privateAllowed {
 		return PolicyRepositoryDataset{}, failure("POLICY_VISIBILITY_UNKNOWN")
 	}
+	// Identity and scope determine membership, provenance and ordering. Their
+	// explicit disclosure prevents integrity and pagination oracles.
+	if !wanted[disclosure.RepositoryID] || !wanted[disclosure.RepositoryOwner] || !wanted[disclosure.RepositoryName] {
+		return PolicyRepositoryDataset{}, failure("POLICY_DENIED")
+	}
 	out := PolicyRepositoryDataset{SchemaVersion: 1, Dataset: "policy_repositories", WorkspaceID: s.id, RunIDStatus: "available", ObservedAtStatus: "available", SourceProvider: "github", SourceHostStatus: "not_disclosed", Status: "partial", Items: []PolicyRepositoryItem{}}
-	query := `SELECT r.id,r.observed_at,r.host,r.owner,r.owner_type,r.owner_id,o.owner_id FROM repository_runs r LEFT JOIN repository_owners o ON o.workspace_id=r.workspace_id WHERE r.workspace_id=?`
+	query := `SELECT CASE WHEN length(CAST(r.id AS BLOB))<=32 THEN r.id END, CASE WHEN length(CAST(r.observed_at AS BLOB))<=64 THEN r.observed_at END,
+ CASE WHEN length(CAST(r.host AS BLOB))<=253 THEN r.host END, CASE WHEN length(CAST(r.owner AS BLOB))<=39 THEN r.owner END,
+ CASE WHEN length(CAST(r.owner_type AS BLOB))<=12 THEN r.owner_type END, CASE WHEN length(CAST(r.owner_id AS BLOB))<=19 THEN r.owner_id END,
+ CASE WHEN length(CAST(o.owner_id AS BLOB))<=19 THEN o.owner_id END
+ FROM repository_runs r LEFT JOIN repository_owners o ON o.workspace_id=r.workspace_id WHERE r.workspace_id=?`
 	args := []any{s.id}
 	if run != "" {
 		query += " AND r.id=?"
@@ -121,18 +125,41 @@ func QueryPolicyRepositories(ctx context.Context, opts Options, run string, limi
 	out.RunID = &valueID
 	valueTime := observed
 	out.ObservedAt = &valueTime
-	rows, err := tx.QueryContext(ctx, `SELECT repository_id,owner,name,url,visibility,archived FROM repository_run_items WHERE run_id=? ORDER BY repository_id LIMIT ?`, runID, limit+1)
+	rows, err := tx.QueryContext(ctx, `SELECT CASE WHEN length(CAST(repository_id AS BLOB))<=19 THEN repository_id END,
+ CASE WHEN length(CAST(owner AS BLOB))<=39 THEN owner END, CASE WHEN length(CAST(name AS BLOB))<=100 THEN name END,
+ CASE WHEN ? AND length(CAST(url AS BLOB))<=2048 THEN url END,
+ CASE WHEN ? AND length(CAST(visibility AS BLOB))<=8 THEN visibility END,
+ CASE WHEN ? AND typeof(archived)='integer' AND archived IN (0,1) THEN archived END FROM repository_run_items WHERE run_id=? ORDER BY repository_id LIMIT ?`, wanted[disclosure.RepositoryURL], wanted[disclosure.RepositoryVisibility], wanted[disclosure.RepositoryArchived], runID, limit+1)
 	if err != nil {
 		return PolicyRepositoryDataset{}, sqliteError(err)
 	}
+	budget := disclosureBudget{used: 4096}
 	for rows.Next() {
-		var id, owner, name, url, visibility string
-		var archived bool
+		if len(out.Items) == limit {
+			out.HasMore = true
+			break
+		}
+		var id, owner, name, url, visibility sql.NullString
+		var archived sql.NullBool
 		if err = rows.Scan(&id, &owner, &name, &url, &visibility, &archived); err != nil {
 			rows.Close()
 			return PolicyRepositoryDataset{}, sqliteError(err)
 		}
-		source := repositories.Snapshot{Host: s.scope.Host, Owner: s.scope.Owner, OwnerType: s.scope.OwnerType, OwnerID: ownerID, Repositories: []repositories.Repository{{ID: id, Owner: owner, Name: name, URL: url, Visibility: visibility, Archived: archived}}}
+		if !id.Valid || !owner.Valid || !name.Valid || wanted[disclosure.RepositoryURL] && !url.Valid || wanted[disclosure.RepositoryVisibility] && !visibility.Valid || wanted[disclosure.RepositoryArchived] && !archived.Valid {
+			rows.Close()
+			return PolicyRepositoryDataset{}, failure("DATABASE_ERROR")
+		}
+		// Validate disclosed fields and structural scope without reading denied
+		// URL, visibility or archive values into the projection.
+		checkedURL := "https://" + s.scope.Host + "/" + owner.String + "/" + name.String
+		if wanted[disclosure.RepositoryURL] {
+			checkedURL = url.String
+		}
+		checkedVisibility := "public"
+		if wanted[disclosure.RepositoryVisibility] {
+			checkedVisibility = visibility.String
+		}
+		source := repositories.Snapshot{Host: s.scope.Host, Owner: s.scope.Owner, OwnerType: s.scope.OwnerType, OwnerID: ownerID, Repositories: []repositories.Repository{{ID: id.String, Owner: owner.String, Name: name.String, URL: checkedURL, Visibility: checkedVisibility, Archived: archived.Bool}}}
 		scope := repositories.Scope{Host: s.scope.Host, Owner: s.scope.Owner, OwnerType: s.scope.OwnerType, OwnerID: ownerID, Include: s.scope.Include, Exclude: s.scope.Exclude}
 		if _, e := repositories.Validate(source, scope); e != nil {
 			rows.Close()
@@ -140,28 +167,32 @@ func QueryPolicyRepositories(ctx context.Context, opts Options, run string, limi
 		}
 		item := PolicyRepositoryItem{}
 		if wanted[disclosure.RepositoryID] {
-			v := id
+			v := id.String
 			item.ID = &v
 		}
 		if wanted[disclosure.RepositoryName] {
-			v := name
+			v := name.String
 			item.Name = &v
 		}
 		if wanted[disclosure.RepositoryOwner] {
-			v := owner
+			v := owner.String
 			item.Owner = &v
 		}
 		if wanted[disclosure.RepositoryURL] {
-			v := url
+			v := url.String
 			item.URL = &v
 		}
 		if wanted[disclosure.RepositoryVisibility] {
-			v := visibility
+			v := visibility.String
 			item.Visibility = &v
 		}
 		if wanted[disclosure.RepositoryArchived] {
-			v := archived
+			v := archived.Bool
 			item.Archived = &v
+		}
+		if err = budget.add(item); err != nil {
+			rows.Close()
+			return PolicyRepositoryDataset{}, err
 		}
 		out.Items = append(out.Items, item)
 	}
@@ -169,10 +200,6 @@ func QueryPolicyRepositories(ctx context.Context, opts Options, run string, limi
 	rows.Close()
 	if err != nil {
 		return PolicyRepositoryDataset{}, sqliteError(err)
-	}
-	if len(out.Items) > limit {
-		out.HasMore = true
-		out.Items = out.Items[:limit]
 	}
 	if err = tx.Commit(); err != nil {
 		return PolicyRepositoryDataset{}, sqliteError(err)
