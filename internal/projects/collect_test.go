@@ -103,3 +103,11 @@ func TestContradictoryFieldTypeIsRejected(t *testing.T) {
 		}
 	}
 }
+
+func TestCollectRejectsIterationEndOutsideSupportedCalendar(t *testing.T) {
+	node := strings.Replace(iterationField, `"startDate":"2026-01-01","duration":14`, `"startDate":"9999-12-31","duration":1`, 1)
+	f := &fakeSource{pages: []github.Response{page("user", "example", "100", "projectA", "["+node+"]", false, "")}}
+	if _, err := Collect(context.Background(), f, Scope{Host: "github.com", Owner: "example", OwnerType: "user", Number: 7}, "100"); err == nil {
+		t.Fatal("out-of-range end accepted")
+	}
+}

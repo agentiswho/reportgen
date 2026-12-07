@@ -87,6 +87,9 @@ func opaque(s string) bool {
 }
 func sameOptional(a, b *string) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }
 func validProjectURL(raw string, scope Scope) bool {
+	if !textOK(raw, 2048, false) {
+		return false
+	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || !strings.EqualFold(u.Host, scope.Host) || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return false
@@ -104,6 +107,17 @@ func nullField(raw json.RawMessage, key string) bool {
 		return true
 	}
 	return string(m[key]) == "null"
+}
+func iterationEnd(start string, duration int) (string, bool) {
+	date, err := time.Parse("2006-01-02", start)
+	if err != nil || duration < 1 || duration > 3660 {
+		return "", false
+	}
+	end := date.AddDate(0, 0, duration)
+	if end.Year() < 1 || end.Year() > 9999 {
+		return "", false
+	}
+	return end.Format("2006-01-02"), true
 }
 func dateTime(s string) bool { _, e := time.Parse(time.RFC3339Nano, s); return e == nil }
 func fields(raw json.RawMessage, keys ...string) bool {
@@ -379,12 +393,12 @@ func parseField(raw json.RawMessage) (Field, bool, error) {
 				if json.Unmarshal(item, &v) != nil || !opaque(v.ID) || !textOK(v.Title, 512, false) || v.Duration == nil || *v.Duration < 1 || *v.Duration > 3660 || seen[v.ID] {
 					return Field{}, false, fail("SOURCE_INVALID")
 				}
-				start, err := time.Parse("2006-01-02", v.Start)
-				if err != nil {
+				end, ok := iterationEnd(v.Start, *v.Duration)
+				if !ok {
 					return Field{}, false, fail("SOURCE_INVALID")
 				}
 				seen[v.ID] = true
-				out.Configuration.Iterations = append(out.Configuration.Iterations, Iteration{ID: v.ID, Title: v.Title, Start: v.Start, EndExclusive: start.AddDate(0, 0, *v.Duration).Format("2006-01-02"), Duration: *v.Duration, Completed: kind == 1})
+				out.Configuration.Iterations = append(out.Configuration.Iterations, Iteration{ID: v.ID, Title: v.Title, Start: v.Start, EndExclusive: end, Duration: *v.Duration, Completed: kind == 1})
 			}
 		}
 		sort.Slice(out.Configuration.Iterations, func(i, j int) bool { return out.Configuration.Iterations[i].ID < out.Configuration.Iterations[j].ID })
