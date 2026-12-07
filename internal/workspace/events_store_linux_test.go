@@ -173,3 +173,107 @@ func TestTimelineMigrationPreservesVersionThreeAndRollsBackFailure(t *testing.T)
 		t.Fatal("migration backups missing", err)
 	}
 }
+
+func TestTimelineSettingsRequireRetainedInScopeIssueAndBoundPrincipal(t *testing.T) {
+	cleanConfigEnvironment(t)
+	ctx := context.Background()
+	dir := privateDir(t)
+	if _, err := Initialize(ctx, Options{Path: dir, Owner: "example", OwnerType: "organization", Repositories: []string{"app"}}); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}
+	if _, err := TimelineCollectionSettings(ctx, Options{Path: dir}, "app", 10); Code(err) != "WORKSPACE_PRINCIPAL_UNBOUND" {
+		t.Fatal("unbound principal accepted", err)
+	}
+	if _, err := SaveIssues(ctx, opts, issueSnapshot("label"), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	got, err := TimelineCollectionSettings(ctx, opts, "app", 10)
+	if err != nil || got.Scope.RepositoryID != "101" || got.Scope.IssueID != "1" || got.Scope.IssueNumber != 10 || got.WorkspaceID == "" {
+		t.Fatal("wrong retained issue", err)
+	}
+	if _, err = TimelineCollectionSettings(ctx, opts, "other", 10); Code(err) != "WORKSPACE_SCOPE_MISMATCH" {
+		t.Fatal("out-of-scope repo accepted", err)
+	}
+	if _, err = TimelineCollectionSettings(ctx, opts, "app", 11); Code(err) != "SOURCE_NOT_RETAINED" {
+		t.Fatal("missing issue accepted", err)
+	}
+	wrong := opts
+	wrong.Principal = &Principal{Host: "github.com", ID: "101"}
+	if _, err = TimelineCollectionSettings(ctx, wrong, "app", 10); Code(err) != "WORKSPACE_PRINCIPAL_MISMATCH" {
+		t.Fatal("different source principal accepted", err)
+	}
+}
+
+func TestTimelineSettingsHandleGitHubCasingAndRejectAmbiguousIdentity(t *testing.T) {
+	cleanConfigEnvironment(t)
+	ctx := context.Background()
+	dir := privateDir(t)
+	if _, err := Initialize(ctx, Options{Path: dir, Owner: "example", OwnerType: "organization", Repositories: []string{"app"}}); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}
+	if _, err := SaveIssues(ctx, opts, issueSnapshot("label"), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	discovery := repositorySnapshot("App")
+	discovery.Repositories[0].Owner = "Example"
+	discovery.Repositories[0].URL = "https://github.com/Example/App"
+	if _, err := SaveRepositories(ctx, opts, discovery, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := TimelineCollectionSettings(ctx, opts, "app", 10)
+	if err != nil || settings.Scope.RepositoryID != "101" || settings.Scope.IssueID != "1" {
+		t.Fatal("case-insensitive lookup failed", err)
+	}
+	scope, data := timelineFixture()
+	if _, err = SaveTimeline(ctx, opts, scope, data, time.Now()); err != nil {
+		t.Fatal("mixed-case source was rejected", err)
+	}
+	root, err := os.OpenRoot(filepath.Join(dir, ".reportgen", "store"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := openDatabase(ctx, root, false, time.Second)
+	if err != nil {
+		root.Close()
+		t.Fatal(err)
+	}
+	if _, err = db.db.ExecContext(ctx, `INSERT INTO issue_repositories(id,owner,name) VALUES('102','example','APP')`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	root.Close()
+	if _, err = TimelineCollectionSettings(ctx, opts, "app", 10); Code(err) != "SOURCE_INCONSISTENT" {
+		t.Fatal("ambiguous repository without matching issue selected", err)
+	}
+	if _, err = SaveTimeline(ctx, opts, scope, data, time.Now()); Code(err) != "SOURCE_INCONSISTENT" {
+		t.Fatal("new ambiguity during collection was ignored", err)
+	}
+	store, err := openIssueStore(ctx, opts, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err = store.db.db.QueryRowContext(ctx, `SELECT count(*) FROM timeline_event_runs`).Scan(&count); err != nil || count != 1 {
+		t.Fatal("ambiguous source wrote a run", err)
+	}
+	store.close()
+	root, err = os.OpenRoot(filepath.Join(dir, ".reportgen", "store"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err = openDatabase(ctx, root, false, time.Second)
+	if err != nil {
+		root.Close()
+		t.Fatal(err)
+	}
+	if _, err = db.db.ExecContext(ctx, `INSERT INTO issue_entities(id,repository_id,number) VALUES('2','102',10)`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	root.Close()
+	if _, err = TimelineCollectionSettings(ctx, opts, "app", 10); Code(err) != "SOURCE_INCONSISTENT" {
+		t.Fatal("ambiguous repository with matching issue selected", err)
+	}
+}
