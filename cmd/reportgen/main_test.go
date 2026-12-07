@@ -137,3 +137,40 @@ __reportgen_get_completion_results
 		}
 	})
 }
+
+func TestWorkspaceProcessReopen(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "reportgen")
+	if output, err := exec.Command("go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, output)
+	}
+	dir := t.TempDir()
+	run := func(args ...string) (map[string]any, error) {
+		t.Helper()
+		cmd := exec.Command(binary, args...)
+		cmd.Dir = dir
+		cmd.Env = []string{"PATH=" + t.TempDir(), "XDG_CONFIG_HOME=" + t.TempDir()}
+		out, err := cmd.Output()
+		if err != nil {
+			return nil, err
+		}
+		var result map[string]any
+		if err := json.Unmarshal(out, &result); err != nil {
+			return nil, err
+		}
+		return result, nil
+	}
+	created, err := run("init", "--workspace", "project", "--owner", "example", "--owner-type", "organization", "--format", "json")
+	if err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	reopened, err := run("workspace", "show", "--workspace", "project", "--format", "json")
+	if err != nil {
+		t.Fatalf("show: %v", err)
+	}
+	if created["workspace_id"] == "" || created["workspace_id"] != reopened["workspace_id"] {
+		t.Fatalf("identity not persisted")
+	}
+	if _, err := run("init", "--workspace", "project", "--owner", "example", "--owner-type", "organization", "--format", "json"); err == nil {
+		t.Fatal("reinitialization silently succeeded")
+	}
+}
