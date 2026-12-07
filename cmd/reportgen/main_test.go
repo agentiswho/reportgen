@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -136,4 +137,46 @@ __reportgen_get_completion_results
 			t.Fatalf("stdout=%q err=%v", out, err)
 		}
 	})
+}
+
+func TestWorkspaceProcessReopen(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("secure workspace storage is currently Linux-only")
+	}
+	binary := filepath.Join(t.TempDir(), "reportgen")
+	if output, err := exec.Command("go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, output)
+	}
+	dir := t.TempDir()
+	run := func(args ...string) (map[string]any, error) {
+		t.Helper()
+		cmd := exec.Command(binary, args...)
+		cmd.Dir = dir
+		cmd.Env = []string{"PATH=" + t.TempDir(), "XDG_CONFIG_HOME=" + t.TempDir()}
+		out, err := cmd.Output()
+		if err != nil {
+			return nil, err
+		}
+		var result map[string]any
+		if err := json.Unmarshal(out, &result); err != nil {
+			return nil, err
+		}
+		return result, nil
+	}
+	created, err := run("init", "--workspace", "project", "--owner", "example", "--owner-type", "organization", "--format", "json")
+	if err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	reopened, err := run("workspace", "show", "--workspace", "project", "--format", "json")
+	if err != nil {
+		t.Fatalf("show: %v", err)
+	}
+	createdID, createdOK := created["workspace_id"].(string)
+	reopenedID, reopenedOK := reopened["workspace_id"].(string)
+	if !createdOK || !reopenedOK || createdID == "" || createdID != reopenedID {
+		t.Fatalf("identity not persisted")
+	}
+	if _, err := run("init", "--workspace", "project", "--owner", "example", "--owner-type", "organization", "--format", "json"); err == nil {
+		t.Fatal("reinitialization silently succeeded")
+	}
 }

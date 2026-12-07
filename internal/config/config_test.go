@@ -98,6 +98,7 @@ func TestInvalidInputsFailClosed(t *testing.T) {
 		{"duplicate key", "schema_version: 1\nschema_version: 1\n", "$.schema_version"},
 		{"alias", "schema_version: 1\nworkspace: &x {name: Sample}\nsource: *x\n", "$.workspace"},
 		{"invalid unit", "schema_version: 1\nanalytics: {effort: {internal_unit: fortnight}}\n", "$.analytics.effort.internal_unit"},
+		{"invalid busy timeout", "schema_version: 1\nstorage: {busy_timeout: 4h}\n", "$.storage.busy_timeout"},
 		{"unknown project", "schema_version: 1\nproject_contexts: [{id: one, project_numbers: [9]}]\n", "$.project_contexts.project_numbers"},
 		{"ambiguous status", "schema_version: 1\nmapping: {statuses: {active: [Done], completed: [done]}}\n", "$.mapping.statuses"},
 		{"contradictory repository", "schema_version: 1\nsource: {repositories: {include: [app], exclude: [app]}}\n", "$.source.repositories"},

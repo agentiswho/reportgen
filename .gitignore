@@ -3,6 +3,8 @@
 .env.*
 !.env.example
 .reportgen/
+.reportgen.lock
+.reportgen-stage-*/
 /bin/
 /dist/
 *.log

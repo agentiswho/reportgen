@@ -36,6 +36,8 @@ type Diagnostic struct {
 type Options struct {
 	GlobalPath, WorkspacePath         string
 	GlobalRequired, WorkspaceRequired bool
+	WorkspaceData                     []byte
+	WorkspaceDataSet                  bool
 	Environment                       map[string]string
 	Overrides                         map[string]any
 }
@@ -177,7 +179,12 @@ func Load(opts Options) Result {
 		r.Diagnostics = ds
 		return r
 	}
-	workspace, ds := readLayer(opts.WorkspacePath, opts.WorkspaceRequired)
+	var workspace map[string]any
+	if opts.WorkspaceDataSet {
+		workspace, ds = readData(opts.WorkspaceData)
+	} else {
+		workspace, ds = readLayer(opts.WorkspacePath, opts.WorkspaceRequired)
+	}
 	if len(ds) != 0 {
 		r.Diagnostics = ds
 		return r
@@ -224,6 +231,7 @@ func defaults() map[string]any {
 		"analytics":      map[string]any{"effort": map[string]any{"internal_unit": "minute", "display_unit": "hour"}},
 		"branding":       map[string]any{"default_profile": "default", "profiles": []any{"default"}},
 		"security":       map[string]any{"allow_external_paths": false, "allow_remote_assets": false, "include_private_comments": false},
+		"storage":        map[string]any{"busy_timeout": "5s"},
 		"collection":     map[string]any{"comments": false},
 	}
 }
@@ -249,6 +257,13 @@ func readLayer(path string, required bool) (map[string]any, []Diagnostic) {
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil || len(data) > maxBytes {
+		return nil, []Diagnostic{diag("CONFIG_FILE_INVALID", "$", "Configuration file is unavailable or too large.")}
+	}
+	return readData(data)
+}
+
+func readData(data []byte) (map[string]any, []Diagnostic) {
+	if len(data) > maxBytes {
 		return nil, []Diagnostic{diag("CONFIG_FILE_INVALID", "$", "Configuration file is unavailable or too large.")}
 	}
 	var node yaml.Node
@@ -383,7 +398,7 @@ var knownPathSegments = map[string]bool{
 	"project_overrides": true, "fields": true, "statuses": true, "backlog": true, "active": true, "review": true, "completed": true, "cancelled": true,
 	"analytics": true, "effort": true, "internal_unit": true, "display_unit": true, "branding": true, "default_profile": true, "profiles": true,
 	"security": true, "allow_external_paths": true, "allow_remote_assets": true, "include_private_comments": true,
-	"collection": true, "issues": true, "pull_requests": true, "comments": true, "status": true, "priority": true, "story_points": true,
+	"collection": true, "issues": true, "pull_requests": true, "comments": true, "status": true, "priority": true, "story_points": true, "storage": true, "busy_timeout": true,
 	"estimated_hours": true, "allocated_hours": true, "actual_hours": true, "remaining_hours": true, "start_date": true, "target_date": true,
 	"actual_start": true, "actual_end": true, "iteration": true, "progress": true,
 }
@@ -458,6 +473,11 @@ func validateSemantics(c map[string]any) []Diagnostic {
 	obj := func(v any) map[string]any { m, _ := v.(map[string]any); return m }
 	str := func(v any) string { s, _ := v.(string); return s }
 	items := func(v any) []any { a, _ := v.([]any); return a }
+	if value := str(obj(c["storage"])["busy_timeout"]); value != "" {
+		if duration, err := time.ParseDuration(value); err != nil || duration < 0 || duration > time.Minute || duration%time.Millisecond != 0 {
+			return []Diagnostic{diag("CONFIG_INVALID", "$.storage.busy_timeout", "Busy timeout must be a whole number of milliseconds between zero and one minute.")}
+		}
+	}
 	if tz := str(obj(c["workspace"])["timezone"]); tz != "" {
 		if _, err := time.LoadLocation(tz); err != nil {
 			return []Diagnostic{diag("CONFIG_INVALID", "$.workspace.timezone", "Timezone is not available.")}
