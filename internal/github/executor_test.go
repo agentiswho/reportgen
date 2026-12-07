@@ -78,6 +78,68 @@ func TestArgumentArrayAndConditionalRead(t *testing.T) {
 	}
 }
 
+func TestLastModifiedConditionalReadAndHeaderValidation(t *testing.T) {
+	c, err := newTestClient(Config{Host: "github.com", Owner: "example", Include: []string{"app"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	argsFile := filepath.Join(t.TempDir(), "args")
+	t.Setenv("REPORTGEN_FAKE_ARGS", argsFile)
+	c.gh = fakeGH(t, `printf '%s\n' "$@" > "$REPORTGEN_FAKE_ARGS"; printf 'HTTP/2.0 304 Not Modified\r\nLast-Modified: Sun, 04 Jan 2026 00:00:00 GMT\r\n\r\n'; exit 1`)
+	req := Request{Resource: Repository, Owner: "example", Repository: "app", ModifiedSince: "Sun, 04 Jan 2026 00:00:00 GMT"}
+	response, err := c.Fetch(context.Background(), req)
+	if err != nil || response.Status != 304 || response.Headers["Last-Modified"] != req.ModifiedSince {
+		t.Fatal("conditional last-modified request failed", err)
+	}
+	args, err := os.ReadFile(argsFile)
+	if err != nil || !strings.Contains(string(args), "If-Modified-Since: "+req.ModifiedSince) {
+		t.Fatal("conditional header missing", err)
+	}
+	if err = os.Remove(argsFile); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"yesterday", "Sun, 04 Jan 2026 00:00:00 GMT\r\nInjected: yes", "Sunday, 04-Jan-26 00:00:00 GMT"} {
+		req.ModifiedSince = value
+		if _, err = c.Fetch(context.Background(), req); code(err) != "GH_SCOPE_DENIED" {
+			t.Fatal("invalid conditional date accepted", err)
+		}
+	}
+	req.ModifiedSince, req.ETag = "Sun, 04 Jan 2026 00:00:00 GMT", `"etag"`
+	if _, err = c.Fetch(context.Background(), req); code(err) != "GH_SCOPE_DENIED" {
+		t.Fatal("conflicting validators accepted", err)
+	}
+	if _, err = os.Stat(argsFile); !os.IsNotExist(err) {
+		t.Fatal("invalid validator reached network")
+	}
+	for _, value := range []string{"Last-Modified: invalid\r\n", "Last-Modified: Sun, 04 Jan 2026 00:00:00 GMT\r\nLast-Modified: Sun, 04 Jan 2026 00:00:00 GMT\r\n"} {
+		response, err = parseResponse(execution{stdout: []byte("HTTP/2.0 200 OK\r\n" + value + "\r\n{}")}, false)
+		if err != nil || response.Headers["Last-Modified"] != "" {
+			t.Fatal("invalid source validator was retained", err)
+		}
+	}
+}
+
+func TestLastModifiedRejectedOutsideSupportedRESTScope(t *testing.T) {
+	c, err := newTestClient(Config{Host: "github.com", Owner: "example", OwnerType: "organization", Include: []string{"*"}, Projects: []int{7}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(t.TempDir(), "request")
+	t.Setenv("REPORTGEN_FAKE_MARKER", marker)
+	c.gh = fakeGHRaw(t, `printf invoked > "$REPORTGEN_FAKE_MARKER"; if [ "$1" = "--version" ]; then printf 'gh version 2.106.1 (synthetic)\n'; else printf 'HTTP/2.0 200 OK\r\n\r\n{}'; fi`)
+	for _, req := range []Request{
+		{Resource: Project, Owner: "example", ProjectNumber: 7, ModifiedSince: "Sun, 04 Jan 2026 00:00:00 GMT"},
+		{Resource: RepositoryList, Owner: "example", Page: 1, ModifiedSince: "Sun, 04 Jan 2026 00:00:00 GMT"},
+	} {
+		if _, err = c.Fetch(context.Background(), req); code(err) != "GH_SCOPE_DENIED" {
+			t.Fatal("unsupported conditional endpoint accepted", err)
+		}
+	}
+	if _, err = os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("unsupported conditional request reached network")
+	}
+}
+
 func TestIssueCursorIsEncodedAsOneArgument(t *testing.T) {
 	c, err := newTestClient(Config{Host: "github.com", Owner: "example", Include: []string{"*"}})
 	if err != nil {

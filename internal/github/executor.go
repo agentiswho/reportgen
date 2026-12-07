@@ -59,6 +59,7 @@ type Request struct {
 	Page          int
 	After         string
 	ETag          string
+	ModifiedSince string
 }
 
 type GraphQLError struct {
@@ -206,7 +207,7 @@ func (c *Client) Fetch(ctx context.Context, req Request) (Response, error) {
 	var input []byte
 	graphql := false
 	if req.Resource == Project {
-		if !strings.EqualFold(req.Owner, c.config.Owner) || c.config.OwnerType == "" || req.Repository != "" || req.Page != 0 || req.After != "" || req.ETag != "" {
+		if !strings.EqualFold(req.Owner, c.config.Owner) || c.config.OwnerType == "" || req.Repository != "" || req.Page != 0 || req.After != "" || req.ETag != "" || req.ModifiedSince != "" {
 			return Response{ExitCode: -1, Capability: Unknown}, &Error{Code: "GH_SCOPE_DENIED"}
 		}
 		if len(c.config.Projects) == 0 {
@@ -239,7 +240,7 @@ func (c *Client) Fetch(ctx context.Context, req Request) (Response, error) {
 		args = []string{"api", graphqlEndpoint(c.config.Host), "--hostname", c.config.Host, "--method", "POST", "--include", "--header", "Content-Type: application/json", "--input", "-"}
 		graphql = true
 	} else if req.Resource == RepositoryList {
-		if len(c.config.Include) != 1 || c.config.Include[0] != "*" || len(c.config.Exclude) != 0 || !strings.EqualFold(req.Owner, c.config.Owner) || req.Repository != "" || req.ProjectNumber != 0 || req.Page < 1 || req.Page > 10000 || req.After != "" || req.ETag != "" || (c.config.OwnerType != "organization" && c.config.OwnerType != "user") {
+		if len(c.config.Include) != 1 || c.config.Include[0] != "*" || len(c.config.Exclude) != 0 || !strings.EqualFold(req.Owner, c.config.Owner) || req.Repository != "" || req.ProjectNumber != 0 || req.Page < 1 || req.Page > 10000 || req.After != "" || req.ETag != "" || req.ModifiedSince != "" || (c.config.OwnerType != "organization" && c.config.OwnerType != "user") {
 			return Response{ExitCode: -1, Capability: Unknown}, &Error{Code: "GH_SCOPE_DENIED"}
 		}
 		path, kind := "/users/"+c.config.Owner+"/repos", "owner"
@@ -277,11 +278,21 @@ func (c *Client) Fetch(ctx context.Context, req Request) (Response, error) {
 			endpoint += "?" + q.Encode()
 		}
 		args = []string{"api", endpoint, "--hostname", c.config.Host, "--method", "GET", "--include"}
+		if req.ETag != "" && req.ModifiedSince != "" {
+			return Response{ExitCode: -1, Capability: Unknown}, &Error{Code: "GH_SCOPE_DENIED"}
+		}
 		if req.ETag != "" {
 			if len(req.ETag) > 512 || strings.ContainsAny(req.ETag, "\r\n\x00") {
 				return Response{ExitCode: -1, Capability: Unknown}, &Error{Code: "GH_SCOPE_DENIED"}
 			}
 			args = append(args, "--header", "If-None-Match: "+req.ETag)
+		}
+		if req.ModifiedSince != "" {
+			parsed, err := time.Parse(http.TimeFormat, req.ModifiedSince)
+			if err != nil || parsed.UTC().Format(http.TimeFormat) != req.ModifiedSince {
+				return Response{ExitCode: -1, Capability: Unknown}, &Error{Code: "GH_SCOPE_DENIED"}
+			}
+			args = append(args, "--header", "If-Modified-Since: "+req.ModifiedSince)
 		}
 	}
 	return c.requestInput(ctx, args, graphql, input)
@@ -443,6 +454,11 @@ func parseResponse(execResult execution, graphql bool) (Response, error) {
 	for _, key := range []string{"ETag", "Retry-After", "X-RateLimit-Remaining", "X-RateLimit-Reset", "X-RateLimit-Resource"} {
 		if value := parsed.Header.Get(key); value != "" && len(value) <= 4096 && !strings.ContainsAny(value, "\r\n\x00") {
 			result.Headers[key] = value
+		}
+	}
+	if values := parsed.Header.Values("Last-Modified"); len(values) == 1 {
+		if value, parseErr := time.Parse(http.TimeFormat, values[0]); parseErr == nil && value.UTC().Format(http.TimeFormat) == values[0] {
+			result.Headers["Last-Modified"] = values[0]
 		}
 	}
 	if links := parsed.Header.Values("Link"); len(links) > 0 {
