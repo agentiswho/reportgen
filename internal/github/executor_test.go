@@ -740,3 +740,39 @@ func TestIssueTypeGraphQLFailuresAreClassifiedWithoutMessages(t *testing.T) {
 		t.Fatal("unsupported issue type was not classified")
 	}
 }
+
+func TestRepositoryListUsesOnlyConfiguredOwnerAndEndpoint(t *testing.T) {
+	for _, tc := range []struct{ ownerType, path, kind string }{{"user", "/users/example/repos?", "owner"}, {"organization", "/orgs/example/repos?", "public"}} {
+		c, err := newTestClient(Config{Host: "github.com", Owner: "example", OwnerType: tc.ownerType, Include: []string{"*"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		argsFile := filepath.Join(t.TempDir(), "args")
+		t.Setenv("REPORTGEN_FAKE_ARGS", argsFile)
+		c.gh = fakeGH(t, `printf '%s\n' "$@" > "$REPORTGEN_FAKE_ARGS"; printf 'HTTP/2.0 200 OK\r\n\r\n[]'`)
+		if _, err = c.Fetch(context.Background(), Request{Resource: RepositoryList, Owner: "example", Page: 2}); err != nil {
+			t.Fatal(err)
+		}
+		args, err := os.ReadFile(argsFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(args), tc.path) || !strings.Contains(string(args), "type="+tc.kind) || !strings.Contains(string(args), "page=2") {
+			t.Fatal("wrong bounded repository-list request")
+		}
+		if _, err = c.Fetch(context.Background(), Request{Resource: RepositoryList, Owner: "other", Page: 1}); code(err) != "GH_SCOPE_DENIED" {
+			t.Fatal("other owner accepted")
+		}
+	}
+}
+
+func TestRepositoryListRejectsFilteredScopeBeforeExecution(t *testing.T) {
+	c, err := newTestClient(Config{Host: "github.com", Owner: "example", OwnerType: "organization", Include: []string{"app*"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.gh = "unavailable"
+	if _, err = c.Fetch(context.Background(), Request{Resource: RepositoryList, Owner: "example", Page: 1}); code(err) != "GH_SCOPE_DENIED" {
+		t.Fatal("filtered owner-wide REST request was not denied")
+	}
+}

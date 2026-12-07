@@ -25,10 +25,11 @@ import (
 type Resource string
 
 const (
-	Repository Resource = "repository"
-	Issues     Resource = "issues"
-	Pulls      Resource = "pulls"
-	Project    Resource = "project"
+	Repository     Resource = "repository"
+	RepositoryList Resource = "repository_list"
+	Issues         Resource = "issues"
+	Pulls          Resource = "pulls"
+	Project        Resource = "project"
 )
 
 type Capability string
@@ -177,6 +178,9 @@ func (c *Client) allowed(owner, repo string) bool {
 	return matches(c.config.Include) && !matches(c.config.Exclude)
 }
 
+// AllowsRepository reports whether a repository name is inside the configured boundary.
+func (c *Client) AllowsRepository(owner, repo string) bool { return c.allowed(owner, repo) }
+
 const orgProjectQuery = `query($owner:String!,$number:Int!){organization(login:$owner){projectV2(number:$number){id number}}}`
 const userProjectQuery = `query($owner:String!,$number:Int!){user(login:$owner){projectV2(number:$number){id number}}}`
 
@@ -233,6 +237,16 @@ func (c *Client) Fetch(ctx context.Context, req Request) (Response, error) {
 		}{Owner: c.config.Owner, Number: req.ProjectNumber}})
 		args = []string{"api", graphqlEndpoint(c.config.Host), "--hostname", c.config.Host, "--method", "POST", "--include", "--header", "Content-Type: application/json", "--input", "-"}
 		graphql = true
+	} else if req.Resource == RepositoryList {
+		if len(c.config.Include) != 1 || c.config.Include[0] != "*" || len(c.config.Exclude) != 0 || !strings.EqualFold(req.Owner, c.config.Owner) || req.Repository != "" || req.ProjectNumber != 0 || req.Page < 1 || req.Page > 10000 || req.After != "" || req.ETag != "" || (c.config.OwnerType != "organization" && c.config.OwnerType != "user") {
+			return Response{ExitCode: -1, Capability: Unknown}, &Error{Code: "GH_SCOPE_DENIED"}
+		}
+		path, kind := "/users/"+c.config.Owner+"/repos", "owner"
+		if c.config.OwnerType == "organization" {
+			path, kind = "/orgs/"+c.config.Owner+"/repos", "public"
+		}
+		query := url.Values{"per_page": {"100"}, "page": {strconv.Itoa(req.Page)}, "sort": {"full_name"}, "direction": {"asc"}, "type": {kind}}
+		args = []string{"api", endpointBase(c.config.Host) + path + "?" + query.Encode(), "--hostname", c.config.Host, "--method", "GET", "--include"}
 	} else {
 		if !c.allowed(req.Owner, req.Repository) || req.ProjectNumber != 0 || req.Page < 0 || req.Page > 1000000 || len(req.After) > 2048 || !utf8.ValidString(req.After) || strings.IndexFunc(req.After, unicode.IsControl) >= 0 || req.After != "" && (req.Resource != Issues || req.Page < 2) {
 			return Response{ExitCode: -1, Capability: Unknown}, &Error{Code: "GH_SCOPE_DENIED"}

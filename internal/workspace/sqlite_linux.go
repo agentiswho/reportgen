@@ -37,7 +37,7 @@ func openDatabase(ctx context.Context, store *os.Root, readOnly bool, timeout ti
 			return nil, failure("DATABASE_ERROR")
 		}
 	}
-	storage := &confinedVFS{dir: dir}
+	storage := &confinedVFS{dir: dir, readOnly: readOnly}
 	name, fsys, err := vfs.Register(storage)
 	if err != nil {
 		dir.Close()

@@ -347,3 +347,29 @@ func TestConfinedSQLiteMigrationAndReopen(t *testing.T) {
 		t.Fatalf("newer version accepted: %v", err)
 	}
 }
+
+func TestReadOnlyVFSRejectsMutations(t *testing.T) {
+	root, _ := testStore(t)
+	ctx := context.Background()
+	writable, err := openDatabase(ctx, root, false, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = writable.db.ExecContext(ctx, "CREATE TABLE sample (id INTEGER)"); err != nil {
+		t.Fatal(err)
+	}
+	if err = writable.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := openDatabase(ctx, root, true, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, _, err = db.storage.Open(databaseName, vfs.OpenReadWrite); err == nil {
+		t.Fatal("read-only VFS opened writable database")
+	}
+	if err = db.storage.Delete(databaseName+"-journal", false); err == nil {
+		t.Fatal("read-only VFS allowed journal deletion")
+	}
+}

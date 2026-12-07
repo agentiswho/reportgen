@@ -16,6 +16,7 @@ import (
 // database and its rollback journal; WAL and super-journal paths fail closed.
 type confinedVFS struct {
 	dir           *os.File
+	readOnly      bool
 	mu            sync.Mutex
 	dev, ino      uint64
 	bound         bool
@@ -66,6 +67,9 @@ func (v *confinedVFS) open(name string, flags int, perm uint32) (*os.File, error
 }
 
 func (v *confinedVFS) Open(name string, flags vfs.OpenFlag) (vfs.File, vfs.OpenFlag, error) {
+	if v.readOnly && flags&(vfs.OpenReadWrite|vfs.OpenCreate|vfs.OpenExclusive) != 0 {
+		return nil, 0, os.ErrPermission
+	}
 	if !validVFSName(name) || flags&vfs.OpenDeleteOnClose != 0 || flags&vfs.OpenWAL != 0 || flags&vfs.OpenSuperJournal != 0 {
 		return nil, 0, os.ErrPermission
 	}
@@ -87,6 +91,9 @@ func (v *confinedVFS) Open(name string, flags vfs.OpenFlag) (vfs.File, vfs.OpenF
 }
 
 func (v *confinedVFS) Delete(name string, syncDir bool) error {
+	if v.readOnly {
+		return os.ErrPermission
+	}
 	if name != databaseName+"-journal" {
 		return os.ErrPermission
 	}
@@ -168,6 +175,9 @@ func (f *confinedFile) ReadAt(p []byte, off int64) (int, error) {
 	return f.file.ReadAt(p, off)
 }
 func (f *confinedFile) WriteAt(p []byte, off int64) (int, error) {
+	if f.owner.readOnly {
+		return 0, os.ErrPermission
+	}
 	if err := f.owner.check(f.name, f.file); err != nil {
 		return 0, err
 	}
@@ -179,6 +189,9 @@ func (f *confinedFile) WriteAt(p []byte, off int64) (int, error) {
 }
 func (f *confinedFile) Close() error { return f.file.Close() }
 func (f *confinedFile) Truncate(size int64) error {
+	if f.owner.readOnly {
+		return os.ErrPermission
+	}
 	if err := f.owner.check(f.name, f.file); err != nil {
 		return err
 	}
