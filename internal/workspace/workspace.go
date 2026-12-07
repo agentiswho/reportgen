@@ -19,7 +19,7 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-const schemaVersion = 4
+const schemaVersion = 5
 const manifestVersion = 1
 const applicationID = 1380405319
 
@@ -77,7 +77,7 @@ var migrations = []migration{{version: 1, apply: func(ctx context.Context, tx *s
 		}
 	}
 	return nil
-}}, issueMigration(), repositoryMigration(), syncMigration()}
+}}, issueMigration(), repositoryMigration(), syncMigration(), issueSyncHistoryMigration()}
 
 // Initialize stages a new workspace without replacing an existing config or
 // workspace. A nil principal means authentication is not yet available.

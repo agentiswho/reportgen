@@ -201,5 +201,15 @@ func readIssueSnapshotTx(ctx context.Context, tx *sql.Tx, id string) (issues.Sna
 	if !bytes.Equal(actual[:], digest) {
 		return issues.Snapshot{}, failure("DATABASE_ERROR")
 	}
+	// Snapshot content hashes do not include the separate identity table. Bind
+	// every retained item to its repository and number before trusting it.
+	var invalid int
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM issue_snapshot_items i LEFT JOIN issue_entities e ON e.id=i.issue_id WHERE i.snapshot_id=? AND (e.id IS NULL OR typeof(e.id)!='text' OR typeof(e.repository_id)!='text' OR e.repository_id!=? OR typeof(e.number)!='integer' OR e.number!=i.number) LIMIT 1`, id, canonical.Repository.ID).Scan(&invalid)
+	if err == nil {
+		return issues.Snapshot{}, failure("DATABASE_ERROR")
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return issues.Snapshot{}, sqliteError(err)
+	}
 	return canonical, nil
 }

@@ -397,12 +397,32 @@ func commitIssueSync(ctx context.Context, opts Options, plan syncIssuePlan, evid
 	if err != nil {
 		return syncIssueResult{}, err
 	}
+	if saved.Reused {
+		stored, readErr := readIssueSnapshotTx(ctx, tx, saved.SnapshotID)
+		if readErr != nil {
+			return syncIssueResult{}, readErr
+		}
+		_, encoded, readErr := canonicalIssues(stored)
+		if readErr != nil || !bytes.Equal(encoded, prepared.encoded) {
+			return syncIssueResult{}, failure("DATABASE_ERROR")
+		}
+	}
 	seq, snapshotID, err := latestIssueObservation(ctx, tx, repoID)
 	if err != nil {
 		return syncIssueResult{}, err
 	}
 	if seq <= baselineSeq || snapshotID != saved.SnapshotID {
 		return syncIssueResult{}, failure("DATABASE_ERROR")
+	}
+	if err = recordIssueSyncHistory(ctx, tx, plan.RunID, baseline, saved.SnapshotID, prior, result, completed); err != nil {
+		return syncIssueResult{}, err
+	}
+	coverage := "baseline_comparison"
+	if cp.exists && cp.sequence != baselineSeq {
+		coverage = "intervening_observations"
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO issue_sync_history_coverage(run_id,baseline_sequence,previous_checkpoint_sequence,status) VALUES(?,?,?,?)`, plan.RunID, baselineSeq, nullableSyncSequence(cp), coverage); err != nil {
+		return syncIssueResult{}, sqliteError(err)
 	}
 	update, err := tx.ExecContext(ctx, `UPDATE issue_sync_runs SET status='success',completed_at=?,result_snapshot_id=?,result_observation_sequence=?,result_reused=? WHERE id=? AND status='running'`, syncStamp(completed), saved.SnapshotID, seq, saved.Reused, plan.RunID)
 	if err != nil {

@@ -85,6 +85,46 @@ func TestSyncSnapshotReadReconstructsCanonicalRawData(t *testing.T) {
 	}
 }
 
+func TestSyncSnapshotReadRejectsCorruptEntityBinding(t *testing.T) {
+	for _, mutation := range []string{
+		`UPDATE issue_entities SET number=11 WHERE id='1'`,
+		`UPDATE issue_entities SET repository_id='102' WHERE id='1'`,
+	} {
+		t.Run(mutation, func(t *testing.T) {
+			cleanConfigEnvironment(t)
+			ctx := context.Background()
+			dir := privateDir(t)
+			if _, err := Initialize(ctx, Options{Path: dir, Owner: "example", OwnerType: "organization", Repositories: []string{"app"}}); err != nil {
+				t.Fatal(err)
+			}
+			opts := Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}
+			saved, err := SaveIssues(ctx, opts, issueSnapshot("label"), time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			store, err := openIssueStore(ctx, opts, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.close()
+			if _, err = store.db.db.ExecContext(ctx, `INSERT INTO issue_repositories(id,owner,name) VALUES('102','example','other')`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = store.db.db.ExecContext(ctx, mutation); err != nil {
+				t.Fatal(err)
+			}
+			tx, err := store.db.db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if _, err = readIssueSnapshotTx(ctx, tx, saved.SnapshotID); Code(err) != "DATABASE_ERROR" {
+				t.Fatal("mismatched entity binding accepted", err)
+			}
+		})
+	}
+}
+
 func TestSyncSnapshotReadRejectsOversizeHiddenOptionalValues(t *testing.T) {
 	cleanConfigEnvironment(t)
 	ctx := context.Background()
