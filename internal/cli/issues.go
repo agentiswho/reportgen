@@ -169,7 +169,15 @@ func queryCommand(format *string) *cobra.Command {
 		if *format != "json" && *format != "text" {
 			return errors.New("unsupported format")
 		}
-		result, err := workspace.QueryRepositories(cmd.Context(), workspace.Options{Path: repoDir}, runID, repoLimit)
+		opts := workspace.Options{Path: repoDir}
+		result, err := workspace.QueryRepositories(cmd.Context(), opts, runID, repoLimit)
+		if workspace.Code(err) == "DISCLOSURE_ENFORCEMENT_UNAVAILABLE" {
+			projected, e := workspace.QueryPolicyRepositories(cmd.Context(), opts, runID, repoLimit)
+			if e != nil {
+				return workspaceError{e}
+			}
+			return writeIssueResult(cmd, *format, projected)
+		}
 		if err != nil {
 			return workspaceError{err}
 		}

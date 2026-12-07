@@ -44,3 +44,32 @@ type PolicyIssue struct {
 var policyIssuesSchema []byte
 
 func PolicyIssuesSchema() []byte { return bytes.Clone(policyIssuesSchema) }
+
+type PolicyRepositoryDataset struct {
+	SchemaVersion    int                    `json:"schema_version"`
+	Dataset          string                 `json:"dataset"`
+	WorkspaceID      string                 `json:"workspace_id"`
+	RunID            *string                `json:"run_id,omitempty"`
+	RunIDStatus      string                 `json:"run_id_status"`
+	ObservedAt       *string                `json:"observed_at,omitempty"`
+	ObservedAtStatus string                 `json:"observed_at_status"`
+	SourceProvider   string                 `json:"source_provider"`
+	SourceHostStatus string                 `json:"source_host_status"`
+	Status           string                 `json:"status"`
+	Items            []PolicyRepositoryItem `json:"items"`
+	Returned         int                    `json:"returned"`
+	HasMore          bool                   `json:"has_more"`
+}
+type PolicyRepositoryItem struct {
+	ID         *string `json:"id,omitempty"`
+	Name       *string `json:"name,omitempty"`
+	Owner      *string `json:"owner,omitempty"`
+	URL        *string `json:"url,omitempty"`
+	Visibility *string `json:"visibility,omitempty"`
+	Archived   *bool   `json:"archived,omitempty"`
+}
+
+//go:embed policy_repositories.schema.json
+var policyRepositoriesSchema []byte
+
+func PolicyRepositoriesSchema() []byte { return bytes.Clone(policyRepositoriesSchema) }
