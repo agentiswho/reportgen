@@ -138,7 +138,7 @@ func TestIssueMigrationFromVersionOne(t *testing.T) {
 		t.Fatal("v1 data was not preserved")
 	}
 	upgraded, err := Upgrade(ctx, Options{Path: dir})
-	if err != nil || upgraded.WorkspaceID != created.WorkspaceID || upgraded.DatabaseSchemaVersion != 2 {
+	if err != nil || upgraded.WorkspaceID != created.WorkspaceID || upgraded.DatabaseSchemaVersion != schemaVersion {
 		t.Fatal("v1 migration failed")
 	}
 	opts := Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}
@@ -203,5 +203,28 @@ func TestIssueStoreBindsExpectedWorkspace(t *testing.T) {
 	opts := Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}, ExpectedWorkspaceID: "00000000000000000000000000000000"}
 	if _, err := SaveIssues(ctx, opts, issueSnapshot("label"), time.Now()); Code(err) != "WORKSPACE_ID_MISMATCH" {
 		t.Fatal("workspace replacement was accepted")
+	}
+}
+
+func TestIssueCollectionAcceptsExplicitRenamedRepositoryWithoutDiscovery(t *testing.T) {
+	cleanConfigEnvironment(t)
+	ctx := context.Background()
+	dir := privateDir(t)
+	if _, err := Initialize(ctx, Options{Path: dir, Owner: "example", OwnerType: "organization", Repositories: []string{"app*"}}); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}
+	first, err := SaveIssues(ctx, opts, issueSnapshot("label"), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamed := issueSnapshot("label")
+	renamed.Repository.Name = "app-renamed"
+	if _, err = SaveIssues(ctx, opts, renamed, time.Now()); err != nil {
+		t.Fatal("explicit renamed source required discovery")
+	}
+	old, err := QueryIssues(ctx, Options{Path: dir}, "app", first.SnapshotID, 10)
+	if err != nil || old.Repository.Name != "app" {
+		t.Fatal("renaming changed historical snapshot")
 	}
 }

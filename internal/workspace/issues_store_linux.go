@@ -40,7 +40,10 @@ func (s *issueStore) close() {
 		s.root.Close()
 	}
 }
-func openIssueStore(ctx context.Context, opts Options, write bool) (_ *issueStore, err error) {
+func openIssueStore(ctx context.Context, opts Options, write bool) (*issueStore, error) {
+	return openIssueStoreMode(ctx, opts, write, true)
+}
+func openIssueStoreMode(ctx context.Context, opts Options, write, allowRecovery bool) (_ *issueStore, err error) {
 	s := &issueStore{}
 	defer func() {
 		if err != nil {
@@ -102,8 +105,14 @@ func openIssueStore(ctx context.Context, opts Options, write bool) (_ *issueStor
 	if e != nil {
 		return nil, e
 	}
-	if e = recoverDatabase(ctx, s.store, timeout); e != nil {
-		return nil, e
+	if allowRecovery {
+		if e = recoverDatabase(ctx, s.store, timeout); e != nil {
+			return nil, e
+		}
+	} else if _, e = s.store.Lstat(databaseName + "-journal"); e == nil {
+		return nil, failure("DATABASE_RECOVERY_REQUIRED")
+	} else if !errors.Is(e, os.ErrNotExist) {
+		return nil, failure("DATABASE_ERROR")
 	}
 	s.db, e = openDatabase(ctx, s.store, !write, timeout)
 	if e != nil {
@@ -215,8 +224,16 @@ func SaveIssues(ctx context.Context, opts Options, source issues.Snapshot, obser
 	if err = tx.QueryRowContext(ctx, "SELECT owner,name FROM issue_repositories WHERE id=?", repo.ID).Scan(&oldOwner, &oldName); err != nil {
 		return CollectionInfo{}, sqliteError(err)
 	}
-	if !strings.EqualFold(oldOwner, repo.Owner) || !strings.EqualFold(oldName, repo.Name) {
+	if !strings.EqualFold(oldOwner, repo.Owner) {
 		return CollectionInfo{}, failure("SOURCE_SCOPE_MISMATCH")
+	}
+	// The source request already verified this stable ID under the explicitly
+	// selected name. Preserve historical snapshot names while updating the
+	// current identity, without requiring a discovery run.
+	if !strings.EqualFold(oldName, repo.Name) {
+		if _, err = tx.ExecContext(ctx, "UPDATE issue_repositories SET name=? WHERE id=?", repo.Name, repo.ID); err != nil {
+			return CollectionInfo{}, sqliteError(err)
+		}
 	}
 	digest := sha256.Sum256(encoded)
 	var snapshot string
