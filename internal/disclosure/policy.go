@@ -238,6 +238,24 @@ func (p Policy) AuthorizeOperation() error {
 	return nil
 }
 
+// AuthorizeLocalAsset grants only a local asset operation. The service must
+// separately bind its root to the authenticated workspace and validate files.
+func (p Policy) AuthorizeLocalAsset() error {
+	if p.request.Destination != "local" || p.request.Operation != AgentContext && p.request.Operation != Export {
+		return fail("POLICY_DENIED")
+	}
+	return p.AuthorizeOperation()
+}
+
+// AuthorizeLocalOutput does not authorize the output's content or its path.
+// The service must filter the content and confine the destination separately.
+func (p Policy) AuthorizeLocalOutput() error {
+	if p.request.Destination != "local" || p.request.Operation != Export {
+		return fail("POLICY_DENIED")
+	}
+	return p.AuthorizeOperation()
+}
+
 func (p Policy) AllowsField(field Field) (bool, error) {
 	if err := p.AuthorizeOperation(); err != nil {
 		return false, err
