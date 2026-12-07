@@ -3,6 +3,7 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -172,9 +173,22 @@ func (s *issueStore) checkScope(ctx context.Context, q interface {
 	return nil
 }
 
+type preparedIssueSnapshot struct {
+	canonical issues.Snapshot
+	encoded   []byte
+}
+
+func prepareIssueSnapshot(source issues.Snapshot) (preparedIssueSnapshot, error) {
+	canonical, encoded, err := canonicalIssues(source)
+	if err != nil {
+		return preparedIssueSnapshot{}, err
+	}
+	return preparedIssueSnapshot{canonical: canonical, encoded: encoded}, nil
+}
+
 // SaveIssues atomically binds the principal and stores a complete observation.
 func SaveIssues(ctx context.Context, opts Options, source issues.Snapshot, observedAt time.Time) (CollectionInfo, error) {
-	canonical, encoded, err := canonicalIssues(source)
+	prepared, err := prepareIssueSnapshot(source)
 	if err != nil {
 		return CollectionInfo{}, err
 	}
@@ -186,6 +200,35 @@ func SaveIssues(ctx context.Context, opts Options, source issues.Snapshot, obser
 		return CollectionInfo{}, err
 	}
 	defer s.close()
+	tx, err := s.db.db.BeginTx(ctx, nil)
+	if err != nil {
+		return CollectionInfo{}, sqliteError(err)
+	}
+	defer tx.Rollback()
+	result, err := s.saveIssueSnapshotTx(ctx, tx, prepared, observedAt)
+	if err != nil {
+		return CollectionInfo{}, err
+	}
+	if err = tx.Commit(); err != nil {
+		return CollectionInfo{}, sqliteError(err)
+	}
+	return result, nil
+}
+
+// saveIssueSnapshotTx accepts only canonical validated data and participates in
+// its caller's transaction. It performs scope and collection-policy checks so
+// a future sync commit cannot bypass them.
+func (s *issueStore) saveIssueSnapshotTx(ctx context.Context, tx *sql.Tx, prepared preparedIssueSnapshot, observedAt time.Time) (CollectionInfo, error) {
+	canonical, encoded, err := canonicalIssues(prepared.canonical)
+	if err != nil {
+		return CollectionInfo{}, err
+	}
+	if !bytes.Equal(encoded, prepared.encoded) {
+		return CollectionInfo{}, failure("SOURCE_INVALID")
+	}
+	if observedAt.IsZero() {
+		return CollectionInfo{}, failure("SOURCE_INVALID")
+	}
 	if !s.allowed(canonical.Repository) {
 		return CollectionInfo{}, failure("WORKSPACE_SCOPE_MISMATCH")
 	}
@@ -205,11 +248,6 @@ func SaveIssues(ctx context.Context, opts Options, source issues.Snapshot, obser
 			}
 		}
 	}
-	tx, err := s.db.db.BeginTx(ctx, nil)
-	if err != nil {
-		return CollectionInfo{}, sqliteError(err)
-	}
-	defer tx.Rollback()
 	if err = s.checkScope(ctx, tx); err != nil {
 		return CollectionInfo{}, err
 	}
@@ -260,11 +298,9 @@ func SaveIssues(ctx context.Context, opts Options, source issues.Snapshot, obser
 	if _, err = tx.ExecContext(ctx, "INSERT INTO issue_observations(snapshot_id,observed_at) VALUES(?,?)", snapshot, stamp); err != nil {
 		return CollectionInfo{}, sqliteError(err)
 	}
-	if err = tx.Commit(); err != nil {
-		return CollectionInfo{}, sqliteError(err)
-	}
 	return CollectionInfo{SnapshotID: snapshot, Reused: reused}, nil
 }
+
 func saveIssue(ctx context.Context, tx *sql.Tx, snapshot, repo string, item issues.Issue) error {
 	if _, err := tx.ExecContext(ctx, "INSERT INTO issue_entities(id,repository_id,number) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING", item.ID, repo, item.Number); err != nil {
 		return sqliteError(err)
