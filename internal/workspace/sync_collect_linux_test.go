@@ -90,6 +90,17 @@ func TestIssueSyncSessionCollectsVerifiedFullAndDelta(t *testing.T) {
 	if err != nil || dataset.Status != "partial" || len(dataset.Items) != 1 || dataset.Items[0].Title != "Changed" {
 		t.Fatal("delta output was not retained", err)
 	}
+	started := time.Now().UTC()
+	fullAgain, err := startIssueSyncSessionMode(ctx, opts, "app", started, time.Minute, syncSourceClock{SourceDate: then, ReceivedAt: started}, issueSyncFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fullAgain.close()
+	fullSource := &syncFixtureSource{responses: []github.Response{syncFixturePage(100, 101, "Changed", syncStamp(now.Add(30*time.Minute)), false)}}
+	fullResult, fullQuality, err := fullAgain.collectAndCommit(ctx, fullSource)
+	if err != nil || fullResult.Status != "committed" || !fullResult.Reused || fullQuality != resourceSyncPartial || len(fullSource.requests) != 1 || fullSource.requests[0].Since != "" {
+		t.Fatal("explicit full requested incremental data", err)
+	}
 }
 
 func TestIssueSyncSessionRejectsPartialOrWrongSourceWithoutCheckpoint(t *testing.T) {
@@ -225,6 +236,10 @@ func syncFixtureWithLabel(page github.Response, label string) github.Response {
 }
 
 func newSyncReconciliationFixture(t *testing.T) (context.Context, Options, *issueSyncSession, time.Time) {
+	return newSyncReconciliationFixtureMode(t, issueSyncAuto)
+}
+
+func newSyncReconciliationFixtureMode(t *testing.T, mode issueSyncMode) (context.Context, Options, *issueSyncSession, time.Time) {
 	t.Helper()
 	cleanConfigEnvironment(t)
 	ctx := context.Background()
@@ -252,7 +267,7 @@ func newSyncReconciliationFixture(t *testing.T) (context.Context, Options, *issu
 		t.Fatal(err)
 	}
 	started := time.Now().UTC()
-	second, err := startIssueSyncSession(ctx, opts, "app", started, time.Minute, syncSourceClock{SourceDate: now, ReceivedAt: started})
+	second, err := startIssueSyncSessionMode(ctx, opts, "app", started, time.Minute, syncSourceClock{SourceDate: now, ReceivedAt: started}, mode)
 	if err != nil || second.plan.Mode != "incremental" {
 		if second != nil {
 			second.close()
@@ -261,6 +276,25 @@ func newSyncReconciliationFixture(t *testing.T) (context.Context, Options, *issu
 	}
 	t.Cleanup(second.close)
 	return ctx, opts, second, updated
+}
+
+func TestIssueSyncExplicitIncrementalDoesNotFetchFullOnConflict(t *testing.T) {
+	ctx, opts, session, updated := newSyncReconciliationFixtureMode(t, issueSyncIncremental)
+	previousRun := session.plan.checkpoint.run
+	changed := syncFixtureWithLabel(syncFixturePage(100, 101, "Example", syncStamp(updated), false), "renamed")
+	source := &syncFixtureSource{responses: []github.Response{changed, changed}}
+	if _, _, err := session.collectAndCommit(ctx, source); Code(err) != "RECONCILIATION_REQUIRED" || len(source.requests) != 1 || session.plan.Mode != "incremental" {
+		t.Fatal("explicit incremental mode fetched full or committed", err)
+	}
+	store, err := openIssueStore(ctx, opts, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	var checkpoint string
+	if err = store.db.db.QueryRowContext(ctx, `SELECT run_id FROM issue_sync_checkpoints WHERE repository_id='101'`).Scan(&checkpoint); err != nil || checkpoint != previousRun {
+		t.Fatal("explicit incremental conflict advanced checkpoint", err)
+	}
 }
 
 func TestIssueSyncSessionReconcilesMetadataConflictWithFullObservation(t *testing.T) {

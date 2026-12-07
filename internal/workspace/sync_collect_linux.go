@@ -63,7 +63,7 @@ func (s *issueSyncSession) collectAndCommit(ctx context.Context, source issues.V
 		return syncIssueResult{}, resourceSyncFailed, failure("DATABASE_ERROR")
 	}
 	result, err := commitIssueSync(ctx, s.opts, s.plan, evidence, time.Now())
-	if Code(err) == "RECONCILIATION_REQUIRED" && s.plan.Mode == "incremental" {
+	if Code(err) == "RECONCILIATION_REQUIRED" && s.plan.Mode == "incremental" && s.requested == issueSyncAuto {
 		// A complete set of pages can refresh independently changing metadata;
 		// it is still a non-atomic observation, and absence is not deletion.
 		scope, scopeErr := s.collectionScope(ctx)

@@ -17,16 +17,21 @@ type issueSyncSession struct {
 	opts      Options
 	lease     *issueSyncLease
 	plan      syncIssuePlan
+	requested issueSyncMode
 	completed bool
 	closed    bool
 	result    syncIssueResult
 }
 
 func startIssueSyncSession(ctx context.Context, opts Options, repository string, startedAt time.Time, overlap time.Duration, clock syncSourceClock) (_ *issueSyncSession, err error) {
+	return startIssueSyncSessionMode(ctx, opts, repository, startedAt, overlap, clock, issueSyncAuto)
+}
+
+func startIssueSyncSessionMode(ctx context.Context, opts Options, repository string, startedAt time.Time, overlap time.Duration, clock syncSourceClock, mode issueSyncMode) (_ *issueSyncSession, err error) {
 	started, ok := syncTime(startedAt)
 	source, sourceOK := syncTime(clock.SourceDate)
 	received, receivedOK := syncTime(clock.ReceivedAt)
-	if !ok || !sourceOK || !receivedOK || source.Nanosecond() != 0 || source.Add(-time.Second).Year() < 1 || overlap <= 0 || overlap > 24*time.Hour || started.Before(received) || started.Sub(received) > 5*time.Minute {
+	if !validIssueSyncMode(mode) || !ok || !sourceOK || !receivedOK || source.Nanosecond() != 0 || source.Add(-time.Second).Year() < 1 || overlap <= 0 || overlap > 24*time.Hour || started.Before(received) || started.Sub(received) > 5*time.Minute {
 		return nil, failure("SOURCE_INVALID")
 	}
 	if opts.Principal != nil {
@@ -50,14 +55,14 @@ func startIssueSyncSession(ctx context.Context, opts Options, repository string,
 	if _, err = recoverLockedIssueRuns(ctx, opts, lease, started); err != nil {
 		return nil, err
 	}
-	plan, err := beginIssueSync(ctx, opts, repository, started, overlap, clock)
+	plan, err := beginIssueSyncMode(ctx, opts, repository, started, overlap, clock, mode)
 	if err != nil {
 		return nil, err
 	}
 	if plan.workspaceID != lease.workspaceID || plan.RepositoryID != lease.repositoryID || plan.principal != lease.principalID {
 		return nil, failure("SOURCE_INCONSISTENT")
 	}
-	return &issueSyncSession{opts: opts, lease: lease, plan: plan}, nil
+	return &issueSyncSession{opts: opts, lease: lease, plan: plan, requested: mode}, nil
 }
 
 func (s *issueSyncSession) commit(ctx context.Context, evidence syncIssueEvidence, completedAt time.Time) (syncIssueResult, error) {

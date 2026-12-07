@@ -182,6 +182,89 @@ func TestIssueSyncSessionRejectsInvalidInputsBeforeLease(t *testing.T) {
 	}
 }
 
+func TestIssueSyncSessionSupportsFullAutoAndIncrementalModes(t *testing.T) {
+	cleanConfigEnvironment(t)
+	ctx := context.Background()
+	dir := privateDir(t)
+	if _, err := Initialize(ctx, Options{Path: dir, Owner: "example", OwnerType: "organization", Repositories: []string{"app"}}); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}
+	base := issueSnapshot("label")
+	if _, err := SaveIssues(ctx, opts, base, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 1, 4, 0, 0, 0, 0, time.UTC)
+	clock := syncSourceClock{SourceDate: now, ReceivedAt: now}
+	if session, err := startIssueSyncSessionMode(ctx, opts, "app", now, time.Minute, clock, "unknown"); Code(err) != "SOURCE_INVALID" {
+		if session != nil {
+			session.close()
+		}
+		t.Fatal("unknown mode accepted", err)
+	}
+	if session, err := startIssueSyncSessionMode(ctx, opts, "app", now, time.Minute, clock, issueSyncIncremental); Code(err) != "SYNC_FULL_REQUIRED" {
+		if session != nil {
+			session.close()
+		}
+		t.Fatal("incremental run accepted without checkpoint", err)
+	}
+	store, err := openIssueStore(ctx, opts, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var runs int
+	if err = store.db.db.QueryRowContext(ctx, `SELECT count(*) FROM issue_sync_runs`).Scan(&runs); err != nil || runs != 0 {
+		store.close()
+		t.Fatal("invalid mode created a run", err)
+	}
+	store.close()
+	auto, err := startIssueSyncSessionMode(ctx, opts, "app", now, time.Minute, clock, issueSyncAuto)
+	if err != nil || auto.plan.Mode != "full" {
+		t.Fatal("auto did not select initial full", err)
+	}
+	if _, err = auto.commit(ctx, syncIssueEvidence{Full: &base}, now.Add(time.Minute)); err != nil {
+		auto.close()
+		t.Fatal(err)
+	}
+	then := now.Add(time.Hour)
+	full, err := startIssueSyncSessionMode(ctx, opts, "app", then, time.Minute, syncSourceClock{SourceDate: then, ReceivedAt: then}, issueSyncFull)
+	if err != nil || full.plan.Mode != "full" {
+		t.Fatal("explicit full was not honored", err)
+	}
+	if _, err = full.commit(ctx, syncIssueEvidence{Full: &base}, then.Add(time.Minute)); err != nil {
+		full.close()
+		t.Fatal(err)
+	}
+	third := then.Add(time.Hour)
+	incremental, err := startIssueSyncSessionMode(ctx, opts, "app", third, time.Minute, syncSourceClock{SourceDate: third, ReceivedAt: third}, issueSyncIncremental)
+	if err != nil || incremental.plan.Mode != "incremental" || incremental.plan.Since == "" {
+		t.Fatal("incremental mode was not honored", err)
+	}
+	if err = incremental.finish(ctx, "cancelled", "CANCELED", third.Add(time.Minute)); err != nil {
+		incremental.close()
+		t.Fatal(err)
+	}
+	config := filepath.Join(dir, "reportgen.yaml")
+	f, err := os.OpenFile(config, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.WriteString("\ncollection:\n  include_issue_bodies: true\n"); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	if err = f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	fourth := third.Add(time.Hour)
+	if session, err := startIssueSyncSessionMode(ctx, opts, "app", fourth, time.Minute, syncSourceClock{SourceDate: fourth, ReceivedAt: fourth}, issueSyncIncremental); Code(err) != "SYNC_FULL_REQUIRED" {
+		if session != nil {
+			session.close()
+		}
+		t.Fatal("incremental run accepted stale configuration", err)
+	}
+}
+
 func TestIssueSyncBeginRejectsRepositoryRemappingAfterRecovery(t *testing.T) {
 	cleanConfigEnvironment(t)
 	ctx := context.Background()

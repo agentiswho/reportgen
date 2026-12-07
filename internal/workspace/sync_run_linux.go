@@ -38,6 +38,19 @@ type syncIssueEvidence struct {
 	Full  *issues.Snapshot
 	Delta *issues.Delta
 }
+
+type issueSyncMode string
+
+const (
+	issueSyncAuto        issueSyncMode = "auto"
+	issueSyncFull        issueSyncMode = "full"
+	issueSyncIncremental issueSyncMode = "incremental"
+)
+
+func validIssueSyncMode(mode issueSyncMode) bool {
+	return mode == issueSyncAuto || mode == issueSyncFull || mode == issueSyncIncremental
+}
+
 type syncCheckpoint struct {
 	run, watermark, snapshot string
 	sequence                 int64
@@ -207,10 +220,14 @@ func nullableSyncSequence(cp syncCheckpoint) any {
 // principal. It is an internal primitive; callers must separately enforce
 // policy and bind actual source evidence before committing a result.
 func beginIssueSync(ctx context.Context, opts Options, repo string, startedAt time.Time, overlap time.Duration, clock syncSourceClock) (syncIssuePlan, error) {
+	return beginIssueSyncMode(ctx, opts, repo, startedAt, overlap, clock, issueSyncAuto)
+}
+
+func beginIssueSyncMode(ctx context.Context, opts Options, repo string, startedAt time.Time, overlap time.Duration, clock syncSourceClock, requested issueSyncMode) (syncIssuePlan, error) {
 	started, ok := syncTime(startedAt)
 	sourceDate, sourceOK := syncTime(clock.SourceDate)
 	received, receivedOK := syncTime(clock.ReceivedAt)
-	if !ok || !sourceOK || !receivedOK || sourceDate.Nanosecond() != 0 || overlap <= 0 || overlap > 24*time.Hour || started.Before(received) || started.Sub(received) > 5*time.Minute {
+	if !validIssueSyncMode(requested) || !ok || !sourceOK || !receivedOK || sourceDate.Nanosecond() != 0 || overlap <= 0 || overlap > 24*time.Hour || started.Before(received) || started.Sub(received) > 5*time.Minute {
 		return syncIssuePlan{}, failure("SOURCE_INVALID")
 	}
 	// Subtract one second for the precision of HTTP Date. The authenticated
@@ -258,7 +275,7 @@ func beginIssueSync(ctx context.Context, opts Options, repo string, startedAt ti
 		if cutoff.Before(watermark) {
 			return syncIssuePlan{}, failure("SYNC_CLOCK_SKEW")
 		}
-		if cp.sequence == seq && cp.snapshot == snapshotID && cp.configDigest == digest {
+		if requested != issueSyncFull && cp.sequence == seq && cp.snapshot == snapshotID && cp.configDigest == digest {
 			lower := watermark.Add(-overlap)
 			if lower.Year() < 1 {
 				return syncIssuePlan{}, failure("SOURCE_INVALID")
@@ -266,6 +283,9 @@ func beginIssueSync(ctx context.Context, opts Options, repo string, startedAt ti
 			mode = "incremental"
 			since = syncStamp(lower)
 		}
+	}
+	if requested == issueSyncIncremental && mode != "incremental" {
+		return syncIssuePlan{}, failure("SYNC_FULL_REQUIRED")
 	}
 	id, err := randomID()
 	if err != nil {
