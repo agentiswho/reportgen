@@ -23,9 +23,14 @@ class SecurityScanTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as scratch:
             loop = Path(scratch) / "synthetic-loop"
             loop.symlink_to(loop.name)
+            scanner = Path(scratch) / "scanner"
+            scanner.write_text("#!/bin/sh\nexit 0\n")
+            scanner.chmod(0o700)
             cases = [
                 ("--scanner", loop, "--repo", scratch),
-                ("--scanner", "/synthetic/scanner", "--repo", loop),
+                ("--scanner", scanner, "--repo", loop),
+                ("--scanner", Path(scratch) / "missing", "--repo", scratch),
+                ("--scanner", scanner, "--repo", Path(scratch) / "missing"),
             ]
             for args in cases:
                 with self.subTest(case=args[0]):

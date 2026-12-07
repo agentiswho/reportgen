@@ -59,12 +59,14 @@ def main():
     parser.add_argument("--repo", type=Path)
     args = parser.parse_args()
     try:
-        scanner = args.scanner.resolve()
+        # strict resolution rejects missing paths and symlink loops consistently
+        # across Python versions, including Python 3.14's non-strict behavior.
+        scanner = args.scanner.resolve(strict=True)
         if args.self_test:
             return 0 if self_test(scanner) else 1
         if args.repo is None:
             parser.error("--repo or --self-test is required")
-        result = scan(scanner, "git", target=args.repo.resolve())
+        result = scan(scanner, "git", target=args.repo.resolve(strict=True))
     except (OSError, RuntimeError):
         print("security check: BLOCKED")
         return 1
