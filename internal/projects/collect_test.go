@@ -111,3 +111,22 @@ func TestCollectRejectsIterationEndOutsideSupportedCalendar(t *testing.T) {
 		t.Fatal("out-of-range end accepted")
 	}
 }
+
+func TestCollectRejectsInvalidUnicodeWithoutReplacingIt(t *testing.T) {
+	scope := Scope{Host: "github.com", Owner: "example", OwnerType: "user", Number: 7}
+	for _, node := range []string{
+		strings.Replace(selectField, `"name":"Stage"`, `"name":"`+string([]byte{0xff})+`"`, 1),
+		strings.Replace(selectField, "Stage", `\uD800`, 1),
+		strings.Replace(selectField, "Ready", `\uDC00`, 1),
+	} {
+		got, err := Collect(context.Background(), &fakeSource{pages: []github.Response{page("user", "example", "100", "projectA", "["+node+"]", false, "")}}, scope, "100")
+		if err == nil || got.Status != "" {
+			t.Fatal("malformed unicode accepted")
+		}
+	}
+	node := strings.Replace(selectField, "Stage", `\uD83D\uDE00`, 1)
+	got, err := Collect(context.Background(), &fakeSource{pages: []github.Response{page("user", "example", "100", "projectA", "["+node+"]", false, "")}}, scope, "100")
+	if err != nil || got.Fields[0].Name != "😀" {
+		t.Fatal("valid unicode rejected", err)
+	}
+}
