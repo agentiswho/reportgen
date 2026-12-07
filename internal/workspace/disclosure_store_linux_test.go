@@ -1,0 +1,259 @@
+//go:build linux
+
+package workspace
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
+)
+
+func TestPolicyIssueQueryBindsSourceAndOmitsDeniedFields(t *testing.T) {
+	cleanConfigEnvironment(t)
+	ctx := context.Background()
+	dir := privateDir(t)
+	if _, err := Initialize(ctx, Options{Path: dir, Owner: "example", OwnerType: "organization", Repositories: []string{"app"}}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "reportgen.yaml")
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = file.WriteString("\ncollection:\n  include_issue_bodies: true\n"); err != nil {
+		file.Close()
+		t.Fatal(err)
+	}
+	file.Close()
+	source := issueSnapshot("CONFIDENTIAL_LABEL_SENTINEL")
+	body := "CONFIDENTIAL_BODY_SENTINEL"
+	source.Issues[0].Body = &body
+	source.Issues[0].Assignees[0].Login = "CONFIDENTIAL_PERSON_SENTINEL"
+	opts := Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}
+	firstTime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	saved, err := SaveIssues(ctx, opts, source, firstTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lastTime := firstTime.Add(2 * time.Hour)
+	repeated, err := SaveIssues(ctx, opts, source, lastTime)
+	if err != nil || !repeated.Reused || repeated.SnapshotID != saved.SnapshotID {
+		t.Fatal("repeat observation was not retained")
+	}
+	base, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := ` 
+security:
+  disclosure:
+    audiences:
+      internal:
+        query:
+          allowed: true
+          private_repositories: true
+          fields:
+            summary: [issue.id]
+            standard: [issue.id, issue.title]
+            full: [issue.id, issue.title, repository.name]
+`
+	if err = os.WriteFile(path, append(base, []byte(policy)...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := QueryPolicyIssues(ctx, Options{Path: dir}, "app", saved.SnapshotID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.ObservedAt != firstTime.Format(time.RFC3339Nano) || out.LastObservedAt != lastTime.Format(time.RFC3339Nano) {
+		t.Fatal("snapshot and latest observation times were not preserved")
+	}
+	if len(out.Items) != 1 || out.Items[0].ID == nil || *out.Items[0].ID != "1" || out.Items[0].Title == nil || *out.Items[0].Title != "Example" || out.Items[0].Body != nil || out.Items[0].Assignees != nil || out.Items[0].Labels != nil || out.Repository.ID != nil || out.Repository.Name == nil || *out.Repository.Name != "app" {
+		t.Fatal("projection did not respect grants")
+	}
+	encoded, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "CONFIDENTIAL_") || strings.Contains(string(encoded), `"owner"`) || strings.Contains(string(encoded), `"host"`) {
+		t.Fatal("denied data entered output")
+	}
+	var document, value any
+	if json.Unmarshal(PolicyIssuesSchema(), &document) != nil || json.Unmarshal(encoded, &value) != nil {
+		t.Fatal("invalid schema or output")
+	}
+	compiler := jsonschema.NewCompiler()
+	if err = compiler.AddResource("https://reportgen.invalid/schema/policy-issues-v1.json", document); err != nil {
+		t.Fatal(err)
+	}
+	schema, err := compiler.Compile("https://reportgen.invalid/schema/policy-issues-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = schema.Validate(value); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = QueryPolicyIssues(ctx, Options{Path: dir}, "other", saved.SnapshotID, 10); Code(err) != "WORKSPACE_SCOPE_MISMATCH" {
+		t.Fatal("out-of-scope repo accepted")
+	}
+	if _, err = QueryPolicyIssues(ctx, Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "101"}}, "app", saved.SnapshotID, 10); Code(err) != "WORKSPACE_PRINCIPAL_MISMATCH" {
+		t.Fatal("wrong principal accepted")
+	}
+	allowBody := strings.Replace(policy, "full: [issue.id, issue.title, repository.name]", "full: [issue.id, issue.title, repository.name, issue.body]", 1)
+	if err = os.WriteFile(path, append(base, []byte(allowBody)...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	bodyOutput, err := QueryPolicyIssues(ctx, Options{Path: dir}, "app", saved.SnapshotID, 10)
+	if err != nil || bodyOutput.Items[0].Body == nil || *bodyOutput.Items[0].Body != body {
+		t.Fatal("explicitly allowed retained body lost")
+	}
+	noBodyBase := []byte(strings.Replace(string(base), "include_issue_bodies: true", "include_issue_bodies: false", 1))
+	if err = os.WriteFile(path, append(noBodyBase, []byte(allowBody)...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	bodyOutput, err = QueryPolicyIssues(ctx, Options{Path: dir}, "app", saved.SnapshotID, 10)
+	if err != nil || bodyOutput.Items[0].Body != nil {
+		t.Fatal("collection restriction on body was bypassed")
+	}
+	if err = os.WriteFile(path, append(base, []byte("\nsecurity:\n  disclosure: {}\n")...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, candidate := range []string{saved.SnapshotID, strings.Repeat("0", 32)} {
+		if result, e := QueryPolicyIssues(ctx, Options{Path: dir}, "app", candidate, 10); Code(e) != "POLICY_DENIED" || len(result.Items) != 0 {
+			t.Fatal("denied caller could distinguish snapshot existence")
+		}
+	}
+	hiddenName := strings.Replace(policy, ", repository.name", "", 1)
+	if err = os.WriteFile(path, append(base, []byte(hiddenName)...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, candidate := range []string{"app", "other"} {
+		if result, e := QueryPolicyIssues(ctx, Options{Path: dir}, candidate, "", 10); Code(e) != "POLICY_DENIED" || len(result.Items) != 0 {
+			t.Fatal("denied name could be probed")
+		}
+	}
+	denied := strings.Replace(policy, "private_repositories: true", "private_repositories: false", 1)
+	if err = os.WriteFile(path, append(base, []byte(denied)...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err = QueryPolicyIssues(ctx, Options{Path: dir}, "app", saved.SnapshotID, 10); Code(err) != "POLICY_VISIBILITY_UNKNOWN" || len(out.Items) != 0 {
+		t.Fatal("unknown visibility treated as public")
+	}
+}
+
+func TestPolicyIssueQueryRejectsMismatchedStoredRepository(t *testing.T) {
+	cleanConfigEnvironment(t)
+	ctx := context.Background()
+	dir := privateDir(t)
+	if _, err := Initialize(ctx, Options{Path: dir, Owner: "example", OwnerType: "organization", Repositories: []string{"app"}}); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := SaveIssues(ctx, Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}, issueSnapshot("label"), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(filepath.Join(dir, ".reportgen", "store"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := openDatabase(ctx, root, false, time.Second)
+	if err != nil {
+		root.Close()
+		t.Fatal(err)
+	}
+	if _, err = db.db.ExecContext(ctx, "INSERT INTO issue_repositories(id,owner,name) VALUES('102','example','other')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.db.ExecContext(ctx, "UPDATE issue_entities SET repository_id='102' WHERE id='1'"); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	root.Close()
+	file, err := os.OpenFile(filepath.Join(dir, "reportgen.yaml"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = file.WriteString("\nsecurity:\n  disclosure:\n    audiences:\n      internal:\n        query:\n          allowed: true\n          private_repositories: true\n          fields:\n            full: [issue.id, repository.name]\n")
+	file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := QueryPolicyIssues(ctx, Options{Path: dir}, "app", saved.SnapshotID, 10); Code(err) != "DATABASE_ERROR" || len(out.Items) != 0 {
+		t.Fatal("mismatched issue origin accepted")
+	}
+}
+
+func TestPolicyIssuePaginationAndBodyOnlyFailClosed(t *testing.T) {
+	cleanConfigEnvironment(t)
+	ctx := context.Background()
+	dir := privateDir(t)
+	if _, err := Initialize(ctx, Options{Path: dir, Owner: "example", OwnerType: "organization", Repositories: []string{"app"}}); err != nil {
+		t.Fatal(err)
+	}
+	source := issueSnapshot("label")
+	second := source.Issues[0]
+	second.ID = "2"
+	second.Number = 11
+	source.Issues = append(source.Issues, second)
+	if _, err := SaveIssues(ctx, Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}, source, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "reportgen.yaml")
+	base, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := "\nsecurity:\n  disclosure:\n    audiences:\n      internal:\n        query:\n          allowed: true\n          private_repositories: true\n          fields:\n            full: [issue.id, repository.name]\n"
+	if err = os.WriteFile(path, append(base, []byte(policy)...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := QueryPolicyIssues(ctx, Options{Path: dir}, "app", "", 1)
+	if err != nil || len(out.Items) != 1 || !out.HasMore || out.Items[0].ID == nil || *out.Items[0].ID != "1" {
+		t.Fatal("bounded pagination failed")
+	}
+	bodyOnly := strings.Replace(policy, "full: [issue.id, repository.name]", "full: [issue.body, repository.name]", 1)
+	if err = os.WriteFile(path, append(base, []byte(bodyOnly)...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := QueryPolicyIssues(ctx, Options{Path: dir}, "app", "", 1); Code(err) != "POLICY_DENIED" || len(got.Items) != 0 {
+		t.Fatal("body-only policy exposed issue existence")
+	}
+}
+
+func TestPolicyIssueQueryDoesNotRecoverJournal(t *testing.T) {
+	cleanConfigEnvironment(t)
+	ctx := context.Background()
+	dir := privateDir(t)
+	if _, err := Initialize(ctx, Options{Path: dir, Owner: "example", OwnerType: "organization", Repositories: []string{"app"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SaveIssues(ctx, Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}, issueSnapshot("label"), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.OpenFile(filepath.Join(dir, "reportgen.yaml"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = file.WriteString("\nsecurity:\n  disclosure: {}\n")
+	file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, ".reportgen", "store", databaseName+"-journal")
+	marker := []byte("synthetic journal")
+	if err = os.WriteFile(path, marker, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = QueryPolicyIssues(ctx, Options{Path: dir}, "app", "", 10); Code(err) != "DATABASE_RECOVERY_REQUIRED" {
+		t.Fatal("query attempted journal recovery")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || string(after) != string(marker) {
+		t.Fatal("query changed journal")
+	}
+}

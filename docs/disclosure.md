@@ -1,6 +1,6 @@
 # Disclosure policy (in progress)
 
-The disclosure evaluator and configuration parser are under development for Issue #17. They do not yet filter retained records or authorize an external destination. Do not treat them as active protection for an agent, export, report or Git operation.
+The disclosure service is under development for Issue #17. A configured policy can filter the local issue query as described below. Agent context, export, report and external publication enforcement are not yet implemented; the evaluator alone is not protection for those operations.
 
 A `security.disclosure` layer is closed-world: missing audiences, operations and fields deny. An absent layer imposes no additional restriction; explicitly configuring an empty layer denies all. Global, workspace and explicit override layers are intersected. A layer cannot grant what another configured layer denies. External-publication approval is required if any configured layer requires it. Detail grants must be nested: `summary` is a subset of `standard`, which is a subset of `full`.
 
@@ -16,9 +16,13 @@ security:
           fields:
             summary: [issue.id]
             standard: [issue.id, issue.title]
-            full: [issue.id, issue.title]
+            full: [issue.id, issue.title, repository.name]
 ```
 
-Until service enforcement is integrated, explicitly configuring any disclosure policy causes existing issue and repository data operations, backups and workspace upgrades to fail with `DISCLOSURE_ENFORCEMENT_UNAVAILABLE`. This prevents the existing unfiltered paths from ignoring the configured policy. Redacted workspace metadata remains available. The guard uses the policy observed when an operation begins; it does not revoke an operation already in progress after a concurrent configuration change. Existing workspaces without a configured disclosure policy retain the current internal-only query behavior.
+With an explicitly configured policy, `query issues` uses a fixed internal, local, full-detail query and returns the versioned partial schema in `internal/workspace/policy_issues.schema.json`. It omits denied fields before writing output and verifies retained issue ownership against the workspace and repository. Because this query selects by repository name, it requires the name grant and denies the request before lookup when that grant is absent. The dataset separates the first snapshot observation time from the most recent observation time. Issue snapshots do not currently establish repository visibility: the query therefore requires explicit permission for private repositories and otherwise returns `POLICY_VISIBILITY_UNKNOWN`. The source host is not disclosed in this initial projection.
 
-The remaining integration must bind principal, repository identity, membership and visibility to trusted storage, classify destinations independently of caller-selected presentation, enforce field restrictions before results or artifacts, and isolate cached results. Those checks are not implemented by the configuration parser or evaluator alone.
+Other existing issue and repository data operations, backups and workspace upgrades fail with `DISCLOSURE_ENFORCEMENT_UNAVAILABLE` while a policy is configured. This prevents unfiltered paths from ignoring the policy. Redacted workspace metadata remains available. The service uses the policy observed when an operation begins; it does not revoke an operation already in progress after a concurrent configuration change. Existing workspaces without a configured disclosure policy retain the current internal-only query behavior.
+
+The remaining integration must bind snapshot visibility and authenticated adapter identity, classify destinations independently of caller-selected presentation, enforce field restrictions across all results and artifacts, and isolate cached results. The local query relies on the workspace directory being owned by the current OS user; it is not an authentication mechanism for a caller. The stored GitHub principal identifies the collection source and does not authenticate the caller. This local path must not be exposed as authorization for a future MCP or external adapter.
+
+No results are cached by this local query. Any future cache must bind the verified repository and retained snapshot or observation as well as the policy and principal scope.

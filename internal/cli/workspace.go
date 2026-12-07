@@ -23,6 +23,10 @@ func (e workspaceError) details() (string, string, int) {
 		return code, "workspace configuration or path is invalid", 2
 	case "WORKSPACE_EXISTS":
 		return code, "workspace already exists and was not changed", 1
+	case "POLICY_DENIED":
+		return code, "configured disclosure policy denies this operation", 1
+	case "POLICY_VISIBILITY_UNKNOWN":
+		return code, "repository visibility is unavailable for this retained snapshot", 1
 	case "DISCLOSURE_ENFORCEMENT_UNAVAILABLE":
 		return code, "configured disclosure policy cannot yet be enforced for data operations", 1
 	case "WORKSPACE_PLATFORM_UNSUPPORTED":

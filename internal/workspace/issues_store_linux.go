@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/agentiswho/reportgen/internal/disclosure"
 	"github.com/agentiswho/reportgen/internal/issues"
 )
 
@@ -24,6 +25,8 @@ type issueStore struct {
 	bodyAllowed            bool
 	typeFallback           map[string]string
 	observed               *string
+	disclosureConfigured   bool
+	disclosureRules        disclosure.Rules
 }
 
 func (s *issueStore) close() {
@@ -43,7 +46,10 @@ func (s *issueStore) close() {
 func openIssueStore(ctx context.Context, opts Options, write bool) (*issueStore, error) {
 	return openIssueStoreMode(ctx, opts, write, true)
 }
-func openIssueStoreMode(ctx context.Context, opts Options, write, allowRecovery bool) (_ *issueStore, err error) {
+func openIssueStoreMode(ctx context.Context, opts Options, write, allowRecovery bool) (*issueStore, error) {
+	return openPolicyIssueStore(ctx, opts, write, allowRecovery, false)
+}
+func openPolicyIssueStore(ctx context.Context, opts Options, write, allowRecovery, allowConfiguredPolicy bool) (_ *issueStore, err error) {
 	s := &issueStore{}
 	defer func() {
 		if err != nil {
@@ -66,9 +72,10 @@ func openIssueStoreMode(ctx context.Context, opts Options, write, allowRecovery 
 	if e != nil {
 		return nil, e
 	}
-	if disclosureConfigured(config) {
-		// Until every query and collection result is policy-filtered, refuse
-		// data operations when a disclosure policy is explicitly configured.
+	s.disclosureConfigured = disclosureConfigured(config)
+	s.disclosureRules = config.Disclosure
+	if s.disclosureConfigured && !allowConfiguredPolicy {
+		// Unfiltered data operations must not ignore an explicit policy.
 		return nil, failure("DISCLOSURE_ENFORCEMENT_UNAVAILABLE")
 	}
 	var timeout time.Duration
