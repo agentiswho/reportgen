@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -579,6 +580,74 @@ esac`)
 				t.Fatalf("invalid health: %+v", health)
 			}
 		})
+	}
+}
+
+func TestCheckSourceClockUsesOnlyValidAuthenticatedResponseEvidence(t *testing.T) {
+	const validDate = "Sun, 04 Jan 2026 00:00:00 GMT"
+	for _, tc := range []struct {
+		name, headers, body string
+		wantClock           bool
+		wantError           string
+	}{
+		{"valid", `Date: ` + validDate + `\r\n`, `{"id":42}`, true, ""},
+		{"zero age", `Date: ` + validDate + `\r\nAge: 0\r\n`, `{"id":42}`, true, ""},
+		{"missing date", ``, `{"id":42}`, false, ""},
+		{"duplicate date", `Date: ` + validDate + `\r\nDate: ` + validDate + `\r\n`, `{"id":42}`, false, ""},
+		{"invalid date", `Date: yesterday\r\n`, `{"id":42}`, false, ""},
+		{"noncanonical date", `Date: Sunday, 04-Jan-26 00:00:00 GMT\r\n`, `{"id":42}`, false, ""},
+		{"cached", `Date: ` + validDate + `\r\nAge: 5\r\n`, `{"id":42}`, false, ""},
+		{"duplicate age", `Date: ` + validDate + `\r\nAge: 0\r\nAge: 0\r\n`, `{"id":42}`, false, ""},
+		{"invalid principal", `Date: ` + validDate + `\r\n`, `{}`, false, "GH_RESPONSE_INVALID"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := newTestClient(Config{Host: "github.com", Owner: "example", Include: []string{"*"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.gh = fakeGH(t, `printf 'HTTP/2.0 200 OK\r\n`+tc.headers+`\r\n`+tc.body+`'`)
+			before := time.Now()
+			health, err := c.Check(context.Background())
+			after := time.Now()
+			if code(err) != tc.wantError || (health.SourceClock != nil) != tc.wantClock {
+				t.Fatalf("unexpected clock availability or error: %s", code(err))
+			}
+			if tc.wantClock && (health.SourceClock.Date.Format(http.TimeFormat) != validDate || health.SourceClock.InvocationStartedAt.Before(before) || health.SourceClock.InvocationFinishedAt.After(after) || health.SourceClock.InvocationFinishedAt.Before(health.SourceClock.InvocationStartedAt) || health.PrincipalID != "42") {
+				t.Fatal("clock not bound to the authenticated response and invocation")
+			}
+		})
+	}
+}
+
+func TestCheckSourceClockIncludesProcessDelayAndRejectsFailedResponses(t *testing.T) {
+	c, err := newTestClient(Config{Host: "github.com", Owner: "example", Include: []string{"*"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.gh = fakeGH(t, `printf 'HTTP/2.0 200 OK\r\nDate: Sun, 04 Jan 2026 00:00:00 GMT\r\n\r\n{"id":42}'; sleep 0.2`)
+	health, err := c.Check(context.Background())
+	if err != nil || health.SourceClock == nil || health.SourceClock.InvocationFinishedAt.Sub(health.SourceClock.InvocationStartedAt) < 150*time.Millisecond {
+		t.Fatal("process delay was not included in clock evidence bounds", err)
+	}
+	for _, status := range []string{"401 Unauthorized", "403 Forbidden", "500 Internal Server Error"} {
+		t.Run(status, func(t *testing.T) {
+			c.gh = fakeGH(t, `printf 'HTTP/2.0 `+status+`\r\nDate: Sun, 04 Jan 2026 00:00:00 GMT\r\n\r\n{}'; exit 1`)
+			health, err := c.Check(context.Background())
+			if err == nil || health.SourceClock != nil {
+				t.Fatal("failed response supplied source clock evidence", err)
+			}
+		})
+	}
+}
+
+func TestResponseClockRejectsReversedLocalTimes(t *testing.T) {
+	start := time.Date(2026, 1, 4, 0, 0, 1, 0, time.UTC)
+	result, err := parseResponse(execution{
+		stdout:  []byte("HTTP/2.0 200 OK\r\nDate: Sun, 04 Jan 2026 00:00:00 GMT\r\n\r\n{}"),
+		started: start, finished: start.Add(-time.Second),
+	}, false)
+	if err != nil || result.responseClock != nil {
+		t.Fatal("reversed invocation times supplied clock evidence", err)
 	}
 }
 

@@ -80,6 +80,7 @@ type Response struct {
 	RateLimitReset *time.Time
 	Partial        bool
 	GraphQLErrors  []GraphQLError
+	responseClock  *SourceClock
 }
 
 type Error struct {
@@ -313,6 +314,8 @@ type execution struct {
 	stdout   []byte
 	exitCode int
 	duration time.Duration
+	started  time.Time
+	finished time.Time
 }
 
 // sanitizedEnvironment excludes caller-controlled proxies and certificate
@@ -357,7 +360,8 @@ func (c *Client) runPinned(ctx context.Context, executable *pinnedGH, input []by
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.WaitDelay = 2 * time.Second
 	err := cmd.Run()
-	result := execution{stdout: stdout.buffer.Bytes(), exitCode: -1, duration: time.Since(start)}
+	finished := time.Now()
+	result := execution{stdout: stdout.buffer.Bytes(), exitCode: -1, duration: finished.Sub(start), started: start, finished: finished}
 	if cmd.ProcessState != nil {
 		result.exitCode = cmd.ProcessState.ExitCode()
 	}
@@ -427,6 +431,14 @@ func parseResponse(execResult execution, graphql bool) (Response, error) {
 	}
 	defer parsed.Body.Close()
 	result.Status = parsed.StatusCode
+	// This is evidence from the response, not a guarantee that GitHub's edge
+	// clock agrees with the clocks used to timestamp individual resources.
+	// Invalid or cached clock evidence does not break ordinary collection.
+	if dates, ages := parsed.Header.Values("Date"), parsed.Header.Values("Age"); len(dates) == 1 && (len(ages) == 0 || len(ages) == 1 && ages[0] == "0") && !execResult.started.IsZero() && !execResult.finished.Before(execResult.started) && !execResult.finished.UTC().Before(execResult.started.UTC()) {
+		if date, dateErr := time.Parse(http.TimeFormat, dates[0]); dateErr == nil && date.UTC().Format(http.TimeFormat) == dates[0] {
+			result.responseClock = &SourceClock{Date: date.UTC(), InvocationStartedAt: execResult.started.UTC(), InvocationFinishedAt: execResult.finished.UTC()}
+		}
+	}
 	result.Headers = map[string]string{}
 	for _, key := range []string{"ETag", "Retry-After", "X-RateLimit-Remaining", "X-RateLimit-Reset", "X-RateLimit-Resource"} {
 		if value := parsed.Header.Get(key); value != "" && len(value) <= 4096 && !strings.ContainsAny(value, "\r\n\x00") {
@@ -621,10 +633,20 @@ func secondaryRateLimit(body []byte) bool {
 	return strings.Contains(message, "secondary rate limit") || strings.Contains(message, "api rate limit exceeded")
 }
 
+// SourceClock is a single Date header from a successful authenticated user
+// response, together with the local gh invocation start and completion. These
+// times do not identify receipt or prove clock accuracy or source freshness.
+type SourceClock struct {
+	Date                 time.Time
+	InvocationStartedAt  time.Time
+	InvocationFinishedAt time.Time
+}
+
 type Health struct {
 	Version      string
 	PrincipalID  string
 	Capabilities map[string]Capability
+	SourceClock  *SourceClock
 }
 
 var ghVersion = regexp.MustCompile(`^gh version ([0-9]+)\.([0-9]+)\.([0-9]+)(?:\s|$)`)
@@ -687,6 +709,7 @@ func (c *Client) Check(ctx context.Context) (Health, error) {
 	}
 	h.Capabilities["authentication"] = Supported
 	h.PrincipalID = string(identity.ID)
+	h.SourceClock = viewer.responseClock
 	if len(c.config.Projects) == 0 {
 		h.Capabilities["projects"] = Disabled
 	}
