@@ -252,27 +252,49 @@ func relationCursor(p *graphPageInfo, seen map[string]bool) (string, error) {
 // CollectVerified verifies the viewer and repository in every response before
 // including data. GitHub pages are observations, not an atomic server snapshot.
 func CollectVerified(ctx context.Context, source VerifiedSource, scope Scope, principal string) (Snapshot, error) {
-	return collectWithFallback(ctx, source, scope, principal, "")
+	return collectWithFallback(ctx, source, scope, principal, "", "")
+}
+
+// CollectVerifiedRepository binds every page to an already retained repository
+// ID. The first response is rejected before any further pages are requested.
+func CollectVerifiedRepository(ctx context.Context, source VerifiedSource, scope Scope, principal, repositoryID string) (Snapshot, error) {
+	if _, err := positiveID(json.Number(repositoryID)); err != nil {
+		return Snapshot{}, fail("SCOPE_INVALID")
+	}
+	return collectWithFallback(ctx, source, scope, principal, "", repositoryID)
 }
 
 // CollectVerifiedSince reads each available page with a lower time bound.
 // Page membership can change during collection, so this is not an atomic
 // view or evidence that all changes or deletions have been observed.
 func CollectVerifiedSince(ctx context.Context, source VerifiedSource, scope Scope, principal string, since time.Time) (Delta, error) {
+	return collectVerifiedSince(ctx, source, scope, principal, "", since)
+}
+
+// CollectVerifiedSinceRepository applies the same first-page identity binding
+// to an incremental, non-atomic observation.
+func CollectVerifiedSinceRepository(ctx context.Context, source VerifiedSource, scope Scope, principal, repositoryID string, since time.Time) (Delta, error) {
+	if _, err := positiveID(json.Number(repositoryID)); err != nil {
+		return Delta{}, fail("SCOPE_INVALID")
+	}
+	return collectVerifiedSince(ctx, source, scope, principal, repositoryID, since)
+}
+
+func collectVerifiedSince(ctx context.Context, source VerifiedSource, scope Scope, principal, repositoryID string, since time.Time) (Delta, error) {
 	when := since.UTC()
 	if since.IsZero() || when.Year() < 1 || when.Year() > 9999 {
 		return Delta{}, fail("SCOPE_INVALID")
 	}
 	lower := when.Format(time.RFC3339Nano)
-	snapshot, err := collectWithFallback(ctx, source, scope, principal, lower)
+	snapshot, err := collectWithFallback(ctx, source, scope, principal, lower, repositoryID)
 	if err != nil {
 		return Delta{}, err
 	}
 	return Delta{Repository: snapshot.Repository, TypeCapability: snapshot.TypeCapability, Since: lower, Status: "pages_complete", Consistency: "non_atomic", Issues: snapshot.Issues}, nil
 }
 
-func collectWithFallback(ctx context.Context, source VerifiedSource, scope Scope, principal, since string) (Snapshot, error) {
-	snapshot, err := collectVerified(ctx, source, scope, principal, "", "", since)
+func collectWithFallback(ctx context.Context, source VerifiedSource, scope Scope, principal, since, repositoryID string) (Snapshot, error) {
+	snapshot, err := collectVerified(ctx, source, scope, principal, "", repositoryID, since)
 	if problem, ok := err.(*Error); ok {
 		switch problem.Code {
 		case "SOURCE_ISSUE_TYPE_PERMISSION_DENIED":

@@ -56,6 +56,28 @@ func TestVerifiedCollectionRejectsChangingPrincipalOrRepository(t *testing.T) {
 		}
 	}
 }
+
+func TestVerifiedCollectionBindsRepositoryBeforeNextPage(t *testing.T) {
+	first := graphFixture("100", "app", `"issues":{"nodes":[`+issueNode(1, `{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}`)+`],"pageInfo":{"hasNextPage":true,"endCursor":"next"}}`)
+	first = strings.Replace(first, `"repository":{"databaseId":101`, `"repository":{"databaseId":102`, 1)
+	for _, incremental := range []bool{false, true} {
+		source := &fakeVerified{responses: []string{first, first}}
+		scope := Scope{Host: "github.com", Owner: "example", Repository: "app"}
+		var err error
+		if incremental {
+			_, err = CollectVerifiedSinceRepository(context.Background(), source, scope, "100", "101", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+		} else {
+			_, err = CollectVerifiedRepository(context.Background(), source, scope, "100", "101")
+		}
+		if problem, ok := err.(*Error); !ok || problem.Code != "SOURCE_SCOPE_MISMATCH" || len(source.requests) != 1 {
+			t.Fatal("mismatched repository was not rejected on its first page", err)
+		}
+	}
+	source := &fakeVerified{}
+	if _, err := CollectVerifiedRepository(context.Background(), source, Scope{Host: "github.com", Owner: "example", Repository: "app"}, "100", "invalid"); err == nil || len(source.requests) != 0 {
+		t.Fatal("invalid expected repository ID reached network", err)
+	}
+}
 func TestVerifiedCollectionRejectsIncompleteRelationsAndMissingBody(t *testing.T) {
 	node := issueNode(1, labelsPage1)
 	page := graphFixture("100", "app", `"issues":{"nodes":[`+node+`],"pageInfo":{"hasNextPage":false,"endCursor":null}}`)
