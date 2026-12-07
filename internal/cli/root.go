@@ -57,6 +57,7 @@ func Execute(ctx context.Context, args []string, out, errout io.Writer) int {
 	root.SetArgs(args)
 	root.PersistentFlags().StringVar(&format, "format", "text", "Output format: text or json")
 	root.AddCommand(completionCommandTree(root))
+	root.AddCommand(configCommand(&format))
 	root.AddCommand(&cobra.Command{
 		Use: "version", Short: "Show build and runtime information", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -118,6 +119,11 @@ func Execute(ctx context.Context, args []string, out, errout io.Writer) int {
 	if errors.Is(err, context.Canceled) {
 		logger.Error("operation canceled", "code", "CANCELED")
 		return 130
+	}
+	var invalid configError
+	if errors.As(err, &invalid) {
+		logger.Error("configuration is invalid", "code", "CONFIG_INVALID")
+		return 2
 	}
 	logger.Error("invalid command or arguments; see help", "code", "INVALID_ARGUMENT")
 	return 2
