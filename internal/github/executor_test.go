@@ -1,7 +1,10 @@
+//go:build linux
+
 package github
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,7 +17,20 @@ import (
 	"time"
 )
 
+func newTestClient(cfg Config) (*Client, error) {
+	c, err := New(cfg)
+	if err != nil {
+		return nil, err
+	}
+	c.pinExecutable = func(name string) (*pinnedGH, error) { return pinGHFile(name, true) }
+	return c, nil
+}
+
 func fakeGH(t *testing.T, script string) string {
+	return fakeGHRaw(t, `if [ "$1" = "--version" ]; then printf 'gh version 2.106.1 (synthetic)\n'; exit 0; fi`+"\n"+script)
+}
+
+func fakeGHRaw(t *testing.T, script string) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fixture requires a Unix shell")
@@ -27,7 +43,7 @@ func fakeGH(t *testing.T, script string) string {
 }
 
 func TestFetchAllowedRepository(t *testing.T) {
-	client, err := New(Config{Host: "github.com", Owner: "example", Include: []string{"app-*"}})
+	client, err := newTestClient(Config{Host: "github.com", Owner: "example", Include: []string{"app-*"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +55,7 @@ func TestFetchAllowedRepository(t *testing.T) {
 }
 
 func TestArgumentArrayAndConditionalRead(t *testing.T) {
-	c, err := New(Config{Host: "github.com", Owner: "example", Include: []string{"app-*"}})
+	c, err := newTestClient(Config{Host: "github.com", Owner: "example", Include: []string{"app-*"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,6 +78,177 @@ func TestArgumentArrayAndConditionalRead(t *testing.T) {
 	}
 }
 
+func TestRequestIsolatesGlobalConfigAndPreservesHostAuthPath(t *testing.T) {
+	original := t.TempDir()
+	if err := os.WriteFile(filepath.Join(original, "config.yml"), []byte("http_unix_socket: /synthetic/unsafe.sock\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(original, "hosts.yml"), []byte("synthetic-host-config\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(t.TempDir(), "gh-config-path")
+	t.Setenv("GH_CONFIG_DIR", original)
+	t.Setenv("REPORTGEN_FAKE_ORIGINAL", original)
+	t.Setenv("REPORTGEN_FAKE_MARKER", marker)
+	c, err := newTestClient(Config{Host: "github.com", Owner: "example", Include: []string{"*"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.gh = fakeGH(t, `if [ "$GH_CONFIG_DIR" = "$REPORTGEN_FAKE_ORIGINAL" ]; then exit 3; fi
+if [ ! -L "$GH_CONFIG_DIR/hosts.yml" ]; then exit 4; fi
+if [ "$(cat "$GH_CONFIG_DIR/hosts.yml")" != 'synthetic-host-config' ]; then exit 5; fi
+if grep -q http_unix_socket "$GH_CONFIG_DIR/config.yml"; then exit 6; fi
+printf '%s' "$GH_CONFIG_DIR" > "$REPORTGEN_FAKE_MARKER"
+printf 'HTTP/2.0 200 OK\r\n\r\n{}'`)
+	if _, err := c.Fetch(context.Background(), Request{Resource: Repository, Owner: "example", Repository: "app"}); err != nil {
+		t.Fatalf("isolated read: %v", err)
+	}
+	path, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(string(path)); !os.IsNotExist(err) {
+		t.Fatal("temporary configuration was not removed")
+	}
+	if _, err := os.Stat(filepath.Join(original, "hosts.yml")); err != nil {
+		t.Fatal("original host authentication file was removed")
+	}
+}
+
+func TestUntrustedTempParentIsRejected(t *testing.T) {
+	parent := t.TempDir()
+	if err := os.Chmod(parent, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateTempParent(parent); code(err) != "GH_ISOLATION_UNAVAILABLE" {
+		t.Fatalf("untrusted parent accepted: %s", code(err))
+	}
+}
+
+func TestNetworkRequestDoesNotInheritProxyOrCertificateOverrides(t *testing.T) {
+	for _, key := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO"} {
+		t.Setenv(key, "synthetic-override")
+	}
+	c, err := newTestClient(Config{Host: "github.com", Owner: "example", Include: []string{"*"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.gh = fakeGH(t, `if [ "${HTTP_PROXY+x}${http_proxy+x}${HTTPS_PROXY+x}${https_proxy+x}${ALL_PROXY+x}${all_proxy+x}${SSL_CERT_FILE+x}${SSL_CERT_DIR+x}${CURL_CA_BUNDLE+x}${GIT_SSL_CAINFO+x}" != "" ]; then exit 3; fi
+printf 'HTTP/2.0 200 OK\r\n\r\n{}'`)
+	if _, err := c.Fetch(context.Background(), Request{Resource: Repository, Owner: "example", Repository: "app"}); err != nil {
+		t.Fatalf("untrusted proxy or certificate override inherited: %s", code(err))
+	}
+}
+
+func TestNetworkRequestDoesNotInheritLoaderOrGHDebugOverrides(t *testing.T) {
+	for _, key := range []string{"LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "GCONV_PATH", "LOCPATH", "GLIBC_TUNABLES", "BASH_ENV", "ENV", "GODEBUG", "GH_INTERNAL_AT_EXPIRES_IN", "GH_INTERNAL_RT_EXPIRES_IN"} {
+		t.Setenv(key, "synthetic-override")
+	}
+	c, err := newTestClient(Config{Host: "github.com", Owner: "example", Include: []string{"*"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.gh = fakeGH(t, `if [ "${LD_PRELOAD+x}${LD_LIBRARY_PATH+x}${LD_AUDIT+x}${GCONV_PATH+x}${LOCPATH+x}${GLIBC_TUNABLES+x}${BASH_ENV+x}${ENV+x}${GODEBUG+x}${GH_INTERNAL_AT_EXPIRES_IN+x}${GH_INTERNAL_RT_EXPIRES_IN+x}" != "" ]; then exit 3; fi
+printf 'HTTP/2.0 200 OK\r\n\r\n{}'`)
+	if _, err := c.Fetch(context.Background(), Request{Resource: Repository, Owner: "example", Repository: "app"}); err != nil {
+		t.Fatalf("untrusted loader or debug override inherited: %s", code(err))
+	}
+}
+
+func TestScriptExecutableIsRejectedBeforeRunning(t *testing.T) {
+	c, err := New(Config{Host: "github.com", Owner: "example", Include: []string{"*"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(t.TempDir(), "executed")
+	t.Setenv("REPORTGEN_FAKE_MARKER", marker)
+	c.gh = fakeGHRaw(t, `printf invoked > "$REPORTGEN_FAKE_MARKER"`)
+	if _, err := c.Fetch(context.Background(), Request{Resource: Repository, Owner: "example", Repository: "app"}); code(err) != "GH_EXECUTABLE_UNTRUSTED" {
+		t.Fatalf("script executable accepted: %s", code(err))
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("script executable ran")
+	}
+}
+
+func TestDynamicELFExecutableIsRejected(t *testing.T) {
+	c, err := New(Config{Host: "github.com", Owner: "example", Include: []string{"*"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A minimal synthetic 64-bit ELF contains a PT_INTERP program header.
+	data := make([]byte, 128)
+	copy(data, []byte{0x7f, 'E', 'L', 'F', 2, 1, 1})
+	binary.LittleEndian.PutUint16(data[16:18], 2)
+	binary.LittleEndian.PutUint16(data[18:20], 62)
+	binary.LittleEndian.PutUint32(data[20:24], 1)
+	binary.LittleEndian.PutUint64(data[32:40], 64)
+	binary.LittleEndian.PutUint16(data[52:54], 64)
+	binary.LittleEndian.PutUint16(data[54:56], 56)
+	binary.LittleEndian.PutUint16(data[56:58], 1)
+	binary.LittleEndian.PutUint32(data[64:68], 3)
+	path := filepath.Join(t.TempDir(), "gh")
+	if err := os.WriteFile(path, data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c.gh = path
+	if _, err := c.Fetch(context.Background(), Request{Resource: Repository, Owner: "example", Repository: "app"}); code(err) != "GH_EXECUTABLE_UNTRUSTED" {
+		t.Fatalf("dynamic ELF accepted: %s", code(err))
+	}
+}
+
+func TestUntrustedHostConfigCannotReachNetwork(t *testing.T) {
+	for _, kind := range []string{"writable-directory", "writable-file", "symlink"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			if kind == "writable-directory" {
+				var err error
+				dir, err = os.MkdirTemp("/tmp", "rg-untrusted-")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer os.RemoveAll(dir)
+				if err := os.Chmod(dir, 0o777); err != nil {
+					t.Fatal(err)
+				}
+			}
+			hosts := filepath.Join(dir, "hosts.yml")
+			if kind == "symlink" {
+				target := filepath.Join(t.TempDir(), "hosts")
+				if err := os.WriteFile(target, []byte("synthetic"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, hosts); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := os.WriteFile(hosts, []byte("synthetic"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if kind == "writable-file" {
+					if err := os.Chmod(hosts, 0o666); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			t.Setenv("GH_CONFIG_DIR", dir)
+			marker := filepath.Join(t.TempDir(), "network")
+			t.Setenv("REPORTGEN_FAKE_MARKER", marker)
+			c, err := newTestClient(Config{Host: "github.com", Owner: "example", Include: []string{"*"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.gh = fakeGH(t, `printf invoked > "$REPORTGEN_FAKE_MARKER"`)
+			if _, err := c.Fetch(context.Background(), Request{Resource: Repository, Owner: "example", Repository: "app"}); code(err) != "GH_ISOLATION_UNAVAILABLE" {
+				t.Fatalf("untrusted host path accepted: %s", code(err))
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Fatal("request ran with untrusted host configuration")
+			}
+		})
+	}
+}
+
 func code(err error) string {
 	var typed *Error
 	if errors.As(err, &typed) {
@@ -71,7 +258,7 @@ func code(err error) string {
 }
 
 func TestScopeAndCommandAllowlist(t *testing.T) {
-	c, err := New(Config{Host: "github.com", Owner: "example", Include: []string{"app-*"}, Exclude: []string{"app-private"}})
+	c, err := newTestClient(Config{Host: "github.com", Owner: "example", Include: []string{"app-*"}, Exclude: []string{"app-private"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +292,7 @@ func TestScopeAndCommandAllowlist(t *testing.T) {
 }
 
 func TestFixedProjectRequestUsesAbsoluteEndpointAndJSONVariables(t *testing.T) {
-	c, err := New(Config{Host: "GITHUB.COM", Owner: "example", OwnerType: "organization", Include: []string{"*"}, Projects: []int{7}})
+	c, err := newTestClient(Config{Host: "GITHUB.COM", Owner: "example", OwnerType: "organization", Include: []string{"*"}, Projects: []int{7}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +328,7 @@ func TestFixedProjectRequestUsesAbsoluteEndpointAndJSONVariables(t *testing.T) {
 }
 
 func TestEnterpriseInitialEndpointIsBoundToConfiguredHost(t *testing.T) {
-	c, err := New(Config{Host: "github.example.com", Owner: "example", Include: []string{"*"}})
+	c, err := newTestClient(Config{Host: "github.example.com", Owner: "example", Include: []string{"*"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +348,7 @@ func TestEnterpriseInitialEndpointIsBoundToConfiguredHost(t *testing.T) {
 }
 
 func TestEmptyRepositoryScopePermitsProjectsButDeniesRepositories(t *testing.T) {
-	c, err := New(Config{Host: "github.com", Owner: "example", OwnerType: "organization", Projects: []int{7}})
+	c, err := newTestClient(Config{Host: "github.com", Owner: "example", OwnerType: "organization", Projects: []int{7}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +425,7 @@ func TestHTTPFailuresAndEvidence(t *testing.T) {
 		{"bad JSON", `printf 'HTTP/2.0 200 OK\r\n\r\nnot-json'`, "GH_RESPONSE_INVALID", 200, 0, false, Unknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(Config{Host: "github.com", Owner: "example", Include: []string{"*"}})
+			c, err := newTestClient(Config{Host: "github.com", Owner: "example", Include: []string{"*"}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -255,7 +442,7 @@ func TestHTTPFailuresAndEvidence(t *testing.T) {
 }
 
 func TestGraphQLPartialAndRedactedErrors(t *testing.T) {
-	c, err := New(Config{Host: "github.com", Owner: "example", OwnerType: "organization", Include: []string{"*"}, Projects: []int{7}})
+	c, err := newTestClient(Config{Host: "github.com", Owner: "example", OwnerType: "organization", Include: []string{"*"}, Projects: []int{7}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +480,7 @@ func TestGraphQLPartialAndRedactedErrors(t *testing.T) {
 }
 
 func TestBoundedOutputCancellationAndMissingExecutable(t *testing.T) {
-	c, err := New(Config{Host: "github.com", Owner: "example", Include: []string{"*"}, Timeout: 100 * time.Millisecond, MaxStdout: 256, MaxStderr: 256})
+	c, err := newTestClient(Config{Host: "github.com", Owner: "example", Include: []string{"*"}, Timeout: 100 * time.Millisecond, MaxStdout: 256, MaxStderr: 256})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,7 +509,7 @@ func TestBoundedOutputCancellationAndMissingExecutable(t *testing.T) {
 }
 
 func TestErrorOutputNeverIncludesChildText(t *testing.T) {
-	c, err := New(Config{Host: "github.com", Owner: "example", Include: []string{"*"}})
+	c, err := newTestClient(Config{Host: "github.com", Owner: "example", Include: []string{"*"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -344,7 +531,7 @@ func TestCheckAuthJSONAndPrincipal(t *testing.T) {
 		{"invalid identity", `printf 'HTTP/2.0 200 OK\r\n\r\n{}'`, "GH_RESPONSE_INVALID"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(Config{Host: "GITHUB.COM", Owner: "example", Include: []string{"*"}})
+			c, err := newTestClient(Config{Host: "GITHUB.COM", Owner: "example", Include: []string{"*"}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -365,7 +552,7 @@ esac`)
 }
 
 func TestProbeVersionDoesNotReadAuthentication(t *testing.T) {
-	c, err := New(Config{Host: "github.com", Owner: "example"})
+	c, err := newTestClient(Config{Host: "github.com", Owner: "example"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -382,12 +569,12 @@ func TestProbeVersionDoesNotReadAuthentication(t *testing.T) {
 }
 
 func TestProbeVersionDisablesTelemetry(t *testing.T) {
-	c, err := New(Config{Host: "github.com", Owner: "example"})
+	c, err := newTestClient(Config{Host: "github.com", Owner: "example"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("GH_TELEMETRY", "log")
-	c.gh = fakeGH(t, `if [ "$GH_TELEMETRY" != "0" ]; then exit 3; fi; printf 'gh version 2.106.1 (synthetic)\n'`)
+	c.gh = fakeGHRaw(t, `if [ "$GH_TELEMETRY" != "0" ]; then exit 3; fi; printf 'gh version 2.106.1 (synthetic)\n'`)
 	if _, err := c.ProbeVersion(context.Background()); err != nil {
 		t.Fatalf("telemetry was not disabled: %v", err)
 	}
@@ -421,11 +608,11 @@ func TestProbeInstalledCLIDoesNotWriteTelemetryState(t *testing.T) {
 }
 
 func TestUnsupportedVersionAndDisabledProjects(t *testing.T) {
-	c, err := New(Config{Host: "github.com", Owner: "example", OwnerType: "organization", Include: []string{"*"}})
+	c, err := newTestClient(Config{Host: "github.com", Owner: "example", OwnerType: "organization", Include: []string{"*"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.gh = fakeGH(t, `printf 'gh version 2.105.0 (synthetic)\n'`)
+	c.gh = fakeGHRaw(t, `printf 'gh version 2.105.0 (synthetic)\n'`)
 	health, err := c.Check(context.Background())
 	if code(err) != "GH_UNSUPPORTED_VERSION" || health.Capabilities["gh"] != Unsupported {
 		t.Fatalf("version classification: %+v %v", health, err)
@@ -433,5 +620,103 @@ func TestUnsupportedVersionAndDisabledProjects(t *testing.T) {
 	response, err := c.Fetch(context.Background(), Request{Resource: Project, Owner: "example", ProjectNumber: 7})
 	if code(err) != "GH_DISABLED" || response.Capability != Disabled {
 		t.Fatalf("disabled classification: %+v %v", response, err)
+	}
+}
+
+func TestUnverifiedCLIVersionCannotRunNetwork(t *testing.T) {
+	c, err := newTestClient(Config{Host: "github.com", Owner: "example", Include: []string{"*"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(t.TempDir(), "network")
+	t.Setenv("REPORTGEN_FAKE_MARKER", marker)
+	c.gh = fakeGHRaw(t, `if [ "$1" = "--version" ]; then printf 'gh version 2.107.0 (synthetic)\n'; else printf invoked > "$REPORTGEN_FAKE_MARKER"; fi`)
+	if _, err := c.Fetch(context.Background(), Request{Resource: Repository, Owner: "example", Repository: "app"}); code(err) != "GH_UNSUPPORTED_VERSION" {
+		t.Fatalf("unverified version accepted: %s", code(err))
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("unverified CLI ran a network request")
+	}
+}
+
+func TestVersionAndRequestUseSameExecutable(t *testing.T) {
+	c, err := newTestClient(Config{Host: "github.com", Owner: "example", Include: []string{"*"}, Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	oldPath := filepath.Join(dir, "gh")
+	newPath := filepath.Join(dir, "replacement")
+	ready := filepath.Join(dir, "ready")
+	proceed := filepath.Join(dir, "proceed")
+	wrong := filepath.Join(dir, "wrong")
+	t.Setenv("REPORTGEN_TEST_READY", ready)
+	t.Setenv("REPORTGEN_TEST_PROCEED", proceed)
+	t.Setenv("REPORTGEN_TEST_WRONG", wrong)
+	old := `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  printf ready > "$REPORTGEN_TEST_READY"
+  while [ ! -f "$REPORTGEN_TEST_PROCEED" ]; do sleep 0.01; done
+  printf 'gh version 2.106.1 (synthetic)\n'
+else
+  printf 'HTTP/2.0 200 OK\r\n\r\n{}'
+fi
+`
+	replacement := `#!/bin/sh
+printf wrong > "$REPORTGEN_TEST_WRONG"
+printf 'HTTP/2.0 200 OK\r\n\r\n{}'
+`
+	if err := os.WriteFile(oldPath, []byte(old), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(newPath, []byte(replacement), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c.gh = oldPath
+	result := make(chan error, 1)
+	go func() {
+		_, err := c.Fetch(context.Background(), Request{Resource: Repository, Owner: "example", Repository: "app"})
+		result <- err
+	}()
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(ready); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := os.Stat(ready); err != nil {
+		t.Fatal("version process did not start")
+	}
+	if err := os.Rename(newPath, oldPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(proceed, []byte("continue"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Fatalf("request failed: %s", code(err))
+	}
+	if _, err := os.Stat(wrong); !os.IsNotExist(err) {
+		t.Fatal("replacement executable handled the request")
+	}
+}
+
+func TestWritableExecutableIsRejectedBeforeRunning(t *testing.T) {
+	c, err := newTestClient(Config{Host: "github.com", Owner: "example", Include: []string{"*"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(t.TempDir(), "executed")
+	t.Setenv("REPORTGEN_FAKE_MARKER", marker)
+	c.gh = fakeGHRaw(t, `printf invoked > "$REPORTGEN_FAKE_MARKER"`)
+	if err := os.Chmod(c.gh, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Fetch(context.Background(), Request{Resource: Repository, Owner: "example", Repository: "app"}); code(err) != "GH_EXECUTABLE_UNTRUSTED" {
+		t.Fatalf("writable executable accepted: %s", code(err))
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("untrusted executable ran")
 	}
 }

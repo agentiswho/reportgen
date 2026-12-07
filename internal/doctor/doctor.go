@@ -9,7 +9,10 @@ import (
 	"github.com/agentiswho/reportgen/internal/workspace"
 )
 
-type Options struct{ Path, Feature string }
+type Options struct {
+	Path, Feature string
+	probeVersion  func(context.Context) (github.Health, error)
+}
 type Check struct {
 	ID         string `json:"id"`
 	Status     string `json:"status"`
@@ -74,7 +77,11 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 		}
 	}
 	if feature == "all" || feature == "collect" {
-		health, probeErr := github.ProbeVersion(ctx)
+		probe := github.ProbeVersion
+		if opts.probeVersion != nil {
+			probe = opts.probeVersion
+		}
+		health, probeErr := probe(ctx)
 		if health.Capabilities["gh"] == github.Supported {
 			add("github_cli", "pass", "error", "GitHub CLI version is supported.", "")
 		} else {

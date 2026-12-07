@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/agentiswho/reportgen/internal/github"
 	"github.com/agentiswho/reportgen/internal/workspace"
 )
 
@@ -78,25 +79,20 @@ func TestInvalidFeatureRejected(t *testing.T) {
 
 func TestCollectDoesNotInspectAuthentication(t *testing.T) {
 	dir := initialized(t)
-	bin := t.TempDir()
-	marker := filepath.Join(t.TempDir(), "network")
-	t.Setenv("REPORTGEN_FAKE_MARKER", marker)
-	script := `#!/bin/sh
-if [ "$1" = "--version" ]; then printf 'gh version 2.106.1 (synthetic)\n'; else printf invoked > "$REPORTGEN_FAKE_MARKER"; fi
-`
-	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o700); err != nil {
-		t.Fatal(err)
+	calls := 0
+	probe := func(context.Context) (github.Health, error) {
+		calls++
+		return github.Health{Capabilities: map[string]github.Capability{"gh": github.Supported}}, nil
 	}
-	t.Setenv("PATH", bin)
-	result, err := Run(context.Background(), Options{Path: dir, Feature: "collect"})
+	result, err := Run(context.Background(), Options{Path: dir, Feature: "collect", probeVersion: probe})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if getCheck(t, result, "github_cli").Status != "pass" || getCheck(t, result, "github_auth").Status != "unknown" {
 		t.Fatalf("auth status: %+v", result)
 	}
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatal("doctor accessed authentication")
+	if calls != 1 {
+		t.Fatalf("version probe called %d times", calls)
 	}
 }
 

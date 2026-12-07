@@ -87,6 +87,15 @@ func (e *Error) Error() string { return e.Code }
 type Client struct {
 	config Config
 	gh     string
+	// An unexported seam permits controlled fake executables in package tests.
+	pinExecutable func(string) (*pinnedGH, error)
+}
+
+func (c *Client) pin() (*pinnedGH, error) {
+	if c.pinExecutable != nil {
+		return c.pinExecutable(c.gh)
+	}
+	return pinGH(c.gh)
 }
 
 var ownerName = regexp.MustCompile(`(?i)^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$`)
@@ -283,21 +292,45 @@ type execution struct {
 	duration time.Duration
 }
 
-func (c *Client) run(ctx context.Context, args ...string) (execution, error) {
-	return c.runInput(ctx, nil, args...)
+// sanitizedEnvironment excludes caller-controlled proxies and certificate
+// roots so gh uses direct connections and the platform trust store.
+func sanitizedEnvironment() []string {
+	blocked := map[string]bool{"HTTP_PROXY": true, "HTTPS_PROXY": true, "ALL_PROXY": true, "NO_PROXY": true, "SSL_CERT_FILE": true, "SSL_CERT_DIR": true, "CURL_CA_BUNDLE": true, "GIT_SSL_CAINFO": true, "GCONV_PATH": true, "LOCPATH": true, "GLIBC_TUNABLES": true, "ENV": true, "BASH_ENV": true, "GODEBUG": true, "SSLKEYLOGFILE": true}
+	var result []string
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		key = strings.ToUpper(key)
+		if !blocked[key] && !strings.HasPrefix(key, "LD_") && !strings.HasPrefix(key, "DYLD_") && !strings.HasPrefix(key, "GH_INTERNAL_") {
+			result = append(result, entry)
+		}
+	}
+	return result
 }
 
-func (c *Client) runInput(ctx context.Context, input []byte, args ...string) (execution, error) {
+func (c *Client) runPinned(ctx context.Context, executable *pinnedGH, input []byte, args ...string) (execution, error) {
 	start := time.Now()
 	runCtx, cancel := context.WithTimeout(ctx, c.config.Timeout)
 	defer cancel()
 	stdout := &boundedWriter{limit: c.config.MaxStdout, cancel: cancel}
 	stderr := &boundedWriter{limit: c.config.MaxStderr, cancel: cancel, discard: true}
-	cmd := exec.CommandContext(runCtx, c.gh, args...)
+	var isolated string
+	if len(args) != 1 || args[0] != "--version" {
+		var cleanup func()
+		var err error
+		isolated, cleanup, err = isolatedGHConfig()
+		if err != nil {
+			return execution{exitCode: -1}, err
+		}
+		defer cleanup()
+	}
+	cmd := executable.command(runCtx, args...)
 	if input != nil {
 		cmd.Stdin = bytes.NewReader(input)
 	}
-	cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GH_NO_EXTENSION_UPDATE_NOTIFIER=1", "GH_DEBUG=", "GH_FORCE_TTY=", "GH_TELEMETRY=0", "NO_COLOR=1", "TERM=dumb")
+	cmd.Env = append(sanitizedEnvironment(), "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GH_NO_EXTENSION_UPDATE_NOTIFIER=1", "GH_DEBUG=", "GH_FORCE_TTY=", "GH_TELEMETRY=0", "TMPDIR=/tmp", "NO_COLOR=1", "TERM=dumb")
+	if isolated != "" {
+		cmd.Env = append(cmd.Env, "GH_CONFIG_DIR="+isolated)
+	}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.WaitDelay = 2 * time.Second
 	err := cmd.Run()
@@ -332,7 +365,20 @@ func (c *Client) request(ctx context.Context, args []string, graphql bool) (Resp
 }
 
 func (c *Client) requestInput(ctx context.Context, args []string, graphql bool, input []byte) (Response, error) {
-	execResult, err := c.runInput(ctx, input, args...)
+	executable, err := c.pin()
+	if err != nil {
+		return Response{ExitCode: -1, Capability: Unknown}, err
+	}
+	defer executable.close()
+	if _, err := c.verifiedVersionPinned(ctx, executable); err != nil {
+		result := Response{ExitCode: -1, Capability: Unknown}
+		var typed *Error
+		if errors.As(err, &typed) && typed.Code == "GH_TIMEOUT" {
+			result.Retryable = true
+		}
+		return result, err
+	}
+	execResult, err := c.runPinned(ctx, executable, input, args...)
 	result := Response{ExitCode: execResult.exitCode, Duration: execResult.duration, Capability: Unknown}
 	if err != nil {
 		var typed *Error
@@ -547,54 +593,64 @@ func ProbeVersion(ctx context.Context) (Health, error) {
 	return c.ProbeVersion(ctx)
 }
 
-// ProbeVersion verifies the installed CLI without contacting GitHub or changing authentication.
+// ProbeVersion verifies the local CLI without contacting GitHub.
 func (c *Client) ProbeVersion(ctx context.Context) (Health, error) {
 	h := Health{Capabilities: map[string]Capability{"gh": Unknown, "authentication": Unknown}}
-	version, err := c.run(ctx, "--version")
+	version, err := c.verifiedVersion(ctx)
 	if err != nil {
+		var typed *Error
+		if errors.As(err, &typed) && typed.Code == "GH_UNSUPPORTED_VERSION" {
+			h.Capabilities["gh"] = Unsupported
+		}
 		return h, err
 	}
-	match := ghVersion.FindSubmatch(version.stdout)
-	if version.exitCode != 0 || match == nil {
-		return h, &Error{Code: "GH_RESPONSE_INVALID"}
-	}
-	major, e1 := strconv.Atoi(string(match[1]))
-	minor, e2 := strconv.Atoi(string(match[2]))
-	patch, e3 := strconv.Atoi(string(match[3]))
-	if e1 != nil || e2 != nil || e3 != nil {
-		return h, &Error{Code: "GH_RESPONSE_INVALID"}
-	}
-	if major != 2 || minor < 106 || minor == 106 && patch < 1 {
-		h.Capabilities["gh"] = Unsupported
-		return h, &Error{Code: "GH_UNSUPPORTED_VERSION"}
-	}
-	h.Version = fmt.Sprintf("%d.%d.%d", major, minor, patch)
+	h.Version = version
 	h.Capabilities["gh"] = Supported
 	return h, nil
 }
 
-// Check verifies the CLI and active principal without extracting credentials.
-func (c *Client) Check(ctx context.Context) (Health, error) {
-	h := Health{Capabilities: map[string]Capability{"gh": Unknown, "authentication": Unknown, "repository": Unknown, "projects": Unknown, "issue_types": Unknown, "sub_issues": Unknown, "dependencies": Unknown, "iterations": Unknown, "timeline": Unknown, "conditional_requests": Unknown}}
-	version, err := c.run(ctx, "--version")
+func (c *Client) verifiedVersion(ctx context.Context) (string, error) {
+	executable, err := c.pin()
 	if err != nil {
-		return h, err
+		return "", err
+	}
+	defer executable.close()
+	return c.verifiedVersionPinned(ctx, executable)
+}
+
+func (c *Client) verifiedVersionPinned(ctx context.Context, executable *pinnedGH) (string, error) {
+	version, err := c.runPinned(ctx, executable, nil, "--version")
+	if err != nil {
+		return "", err
 	}
 	match := ghVersion.FindSubmatch(version.stdout)
 	if version.exitCode != 0 || match == nil {
-		return h, &Error{Code: "GH_RESPONSE_INVALID"}
+		return "", &Error{Code: "GH_RESPONSE_INVALID"}
 	}
 	major, err1 := strconv.Atoi(string(match[1]))
 	minor, err2 := strconv.Atoi(string(match[2]))
 	patch, err3 := strconv.Atoi(string(match[3]))
 	if err1 != nil || err2 != nil || err3 != nil {
-		return h, &Error{Code: "GH_RESPONSE_INVALID"}
+		return "", &Error{Code: "GH_RESPONSE_INVALID"}
 	}
-	if major != 2 || minor < 106 || minor == 106 && patch < 1 {
-		h.Capabilities["gh"] = Unsupported
-		return h, &Error{Code: "GH_UNSUPPORTED_VERSION"}
+	if major != 2 || minor != 106 || patch != 1 {
+		return "", &Error{Code: "GH_UNSUPPORTED_VERSION"}
 	}
-	h.Version = fmt.Sprintf("%d.%d.%d", major, minor, patch)
+	return fmt.Sprintf("%d.%d.%d", major, minor, patch), nil
+}
+
+// Check verifies the CLI and active principal without extracting credentials.
+func (c *Client) Check(ctx context.Context) (Health, error) {
+	h := Health{Capabilities: map[string]Capability{"gh": Unknown, "authentication": Unknown, "repository": Unknown, "projects": Unknown, "issue_types": Unknown, "sub_issues": Unknown, "dependencies": Unknown, "iterations": Unknown, "timeline": Unknown, "conditional_requests": Unknown}}
+	version, err := c.verifiedVersion(ctx)
+	if err != nil {
+		var typed *Error
+		if errors.As(err, &typed) && typed.Code == "GH_UNSUPPORTED_VERSION" {
+			h.Capabilities["gh"] = Unsupported
+		}
+		return h, err
+	}
+	h.Version = version
 	h.Capabilities["gh"] = Supported
 	viewer, err := c.request(ctx, []string{"api", endpointBase(c.config.Host) + "/user", "--hostname", c.config.Host, "--method", "GET", "--include"}, false)
 	if err != nil {
