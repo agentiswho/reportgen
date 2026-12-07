@@ -1,0 +1,27 @@
+# ReportGen
+
+ReportGen is an early-stage, local-first CLI for GitHub project intelligence and reusable reports. The current implementation provides the CLI foundation only: help, version metadata and shell completion. Collection, workspaces, metrics and reports are not yet implemented.
+
+## Build and run
+
+Go 1.27.4 or newer is required. Dependencies are pinned in `go.mod` and `go.sum`. From a checkout:
+
+```sh
+go build -o bin/reportgen ./cmd/reportgen
+./bin/reportgen --help
+./bin/reportgen version --format json
+./bin/reportgen completion --help
+```
+
+Version metadata uses Go's embedded build information when available; missing commit or schema versions are explicitly reported as unavailable. Release builds can set `github.com/agentiswho/reportgen/internal/version.Release` using `-ldflags -X`. JSON results go to stdout; structured error logs go to stderr. Invalid commands and arguments return exit code 2, output failures return 1, and cancellation returns 130. Shell completion currently supports Bash.
+
+## Development checks
+
+```sh
+test -z "$(gofmt -l cmd internal)"
+go test ./...
+go vet ./...
+go build -o bin/reportgen ./cmd/reportgen
+```
+
+The CLI and future MCP adapter are intended to call shared application services; product logic should not be duplicated in either adapter. See [.agents/docs/README.md](.agents/docs/README.md) for product and architecture requirements. The commands above do not need a GitHub login, a workspace or PDF software.
