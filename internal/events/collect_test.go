@@ -137,3 +137,22 @@ func TestAllEventTypesAndEqualTimestampAcrossOverlappingPages(t *testing.T) {
 		t.Fatal("event subject lost")
 	}
 }
+
+func TestTimelineRejectsInvalidUnicodeWithoutReplacingIt(t *testing.T) {
+	for _, node := range []string{
+		strings.Replace(assigned, `"login":"person"`, `"login":"`+string([]byte{0xff})+`"`, 1),
+		strings.Replace(label, "Ready", `\uD800`, 1),
+		strings.Replace(label, "Ready", `\uDC00`, 1),
+	} {
+		got, err := Collect(context.Background(), &fakeSource{pages: []github.Response{fixture(node, false, "")}}, scope(), "100")
+		problem, ok := err.(*Error)
+		if !ok || problem.Code != "SOURCE_INVALID" || len(got.Events) != 0 {
+			t.Fatal("malformed unicode accepted", err)
+		}
+	}
+	node := strings.Replace(label, "Ready", `\uD83D\uDE00`, 1)
+	got, err := Collect(context.Background(), &fakeSource{pages: []github.Response{fixture(node, false, "")}}, scope(), "100")
+	if err != nil || got.Events[0].Subject.Name != "😀" {
+		t.Fatal("valid unicode rejected", err)
+	}
+}
