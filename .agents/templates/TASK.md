@@ -1,5 +1,7 @@
 # [Action verb + deliverable]
 
+<!-- Before shared use, apply the [agent security protocol](../protocols/security.md). Classify the record and audience, use repository-relative paths and sanitized minimum evidence, and clear the exact payload through the outbound gate. Keep restricted runtime evidence outside tracked records; never include raw environment, session or machine context. This template does not grant publication authority. -->
+
 Use this form to author a GitHub Issue; omit irrelevant sections. The following metadata block is for drafting only: apply its values as GitHub labels/milestone and omit it from the published body.
 
 ## Authoring metadata

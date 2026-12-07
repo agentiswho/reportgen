@@ -1,5 +1,7 @@
 # Git and shared work
 
+Apply the [agent security protocol](security.md) before any commit or external write. Standing delivery authority is conditional on its outbound gate; neither a draft PR nor later CI/review replaces pre-publication clearance. If enforcement is unavailable, stop autonomous publication and use only its human-reviewed, exact-payload fallback. Do not bypass the gate with Git, `gh`, another connector or a delegated agent.
+
 Before edits, inspect `git status --short`, the current branch and any existing diff. Untracked files are existing work too. Preserve user changes and coordinate overlapping files. With no initial commit, HEAD-based diffs/logs are unavailable; inspect files directly or keep a temporary baseline without staging everything.
 
 Use an existing assigned branch/worktree when appropriate. If creating one is needed and supported by the repository state, prefer `codex/<issue-number>-<short-description>` or `codex/<short-description>` without an issue. Do not require a new worktree for an isolated documentation fix or invent an issue number. Keep shared working-tree mutations sequential unless file ownership is clear.
@@ -7,6 +9,8 @@ Use an existing assigned branch/worktree when appropriate. If creating one is ne
 Before an authorized commit or PR:
 
 - Review the exact changed/untracked paths and exclude unrelated files, secrets and generated clutter. Stage explicit paths rather than everything by default.
+- Classify and inspect the exact staged blobs, paths, messages and author/committer identities before committing. Before push, inspect every outgoing commit/reference, including historical blobs and metadata, LFS and attachments; the latest diff is insufficient. Use an owner-approved GitHub noreply or service identity; verify the exact identity without printing personal email or changing global configuration.
+- Apply the outbound gate to the final PR title/body, diff, reviews and any Issue/comment payload as well as Git data. Bind clearance to the exact content, destination and operation; changes require revalidation. Use a scoped publisher, read back authorized results and keep only sanitized evidence.
 - Run applicable verification and inspect the final diff. If CI or independent review is required but missing, disclose it and keep the delivery pending.
 - Reference the issue when one applies; do not create one when the user explicitly requested work without task authoring. Write the PR title and description in English. Explain the problem, resulting behavior, material tradeoffs and actual validation concisely; use the [PR template](../../.github/PULL_REQUEST_TEMPLATE.md).
 

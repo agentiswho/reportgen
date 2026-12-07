@@ -1,5 +1,7 @@
 # Handoff — [Task ID / short title]
 
+<!-- Before shared use, apply the [agent security protocol](../protocols/security.md). Classify the record and audience, use repository-relative paths and sanitized minimum evidence, and clear the exact payload through the outbound gate. Keep restricted runtime evidence outside tracked records; never include raw environment, session or machine context. This template does not grant publication authority. -->
+
 - **Task:** [GitHub Issue link]
 - **From → To:** [Profile ID or human] → [Profile ID or human]
 - **State:** [READY_TO_RESUME | BLOCKED | DECISION_REQUIRED]

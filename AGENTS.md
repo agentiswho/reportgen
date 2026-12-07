@@ -4,6 +4,8 @@ ReportGen is a local-first Go CLI for read-only GitHub collection, deterministic
 
 ## Start a task
 
+Before processing task context or executing a tool, read and obey [.agents/protocols/security.md](.agents/protocols/security.md). It governs every role, skill, handoff, report and external write. Standing delivery authority applies only to security-cleared operations. Never publish sensitive or unclassified data or bypass the outbound gate. If required enforcement is unavailable, stop the affected write, continue safe local work and report a sanitized blocker; use only the protocol's human-reviewed fallback until enforcement is available. Proposed policy changes require independent review before adoption.
+
 1. Read [.agents/README.md](.agents/README.md) and the [knowledge index](.agents/docs/README.md).
 2. Use the assigned role, or choose the appropriate existing role and state it. Read its `PROFILE.md` and `SOUL.md` under `.agents/profiles/`. Profiles describe responsibilities, not running agents or extra permissions; do not silently switch roles.
 3. Read the user request or issue, relevant source and specification sections, and any linked handoff or relevant memory. Load other material only when needed.

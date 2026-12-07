@@ -1,5 +1,7 @@
 # Tests and verification
 
+Apply the [agent security protocol](security.md) to fixtures, test output and artifacts before storing or sharing evidence. Use only synthetic credentials, identities, paths and malicious instructions for security tests, with fake publishers or authorized isolated private targets. Check exact payloads, artifact contents/metadata, fail-closed errors, alternate output paths and unchanged remote state on denial. Keep matched values out of logs; mark absent runtime protection `NOT_IMPLEMENTED` or `NOT_VERIFIED`. A documentation check is not evidence that these runtime acceptance tests passed.
+
 The change owner is responsible for relevant tests. A separate test task or test engineer is useful for independent acceptance, complex failure scenarios or specialist verification; it is not a prerequisite for every edit. [TestGen](../skills/testgen/SKILL.md) is optional scaffolding, never a substitute for assertions.
 
 ## Behavioral changes

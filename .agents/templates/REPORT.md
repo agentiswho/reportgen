@@ -1,5 +1,7 @@
 # [Task / project] — [Progress / delivery report]
 
+<!-- Before shared use, apply the [agent security protocol](../protocols/security.md). Classify the record and audience, use repository-relative paths and sanitized minimum evidence, and clear the exact payload through the outbound gate. Keep restricted runtime evidence outside tracked records; never include raw environment, session or machine context. This template does not grant publication authority. -->
+
 - **Audience:** [Engineering | Owner | Client]
 - **Scope:** [Task, milestone or project; source link where appropriate]
 - **Period / as of:** [Reporting period and data cutoff, with timezone]
