@@ -220,19 +220,15 @@ func beginIssueSync(ctx context.Context, opts Options, repo string, startedAt ti
 	if cutoff.Year() < 1 {
 		return syncIssuePlan{}, failure("SOURCE_INVALID")
 	}
-	s, err := openIssueStore(ctx, opts, true)
+	s, tx, err := openVerifiedIssueSyncWrite(ctx, opts)
 	if err != nil {
 		return syncIssuePlan{}, err
 	}
 	defer s.close()
+	defer tx.Rollback()
 	if !s.allowed(issues.Repository{Owner: s.scope.Owner, Name: repo}) {
 		return syncIssuePlan{}, failure("WORKSPACE_SCOPE_MISMATCH")
 	}
-	tx, err := s.db.db.BeginTx(ctx, nil)
-	if err != nil {
-		return syncIssuePlan{}, sqliteError(err)
-	}
-	defer tx.Rollback()
 	principal, err := sourcePrincipalTx(ctx, s, tx)
 	if err != nil {
 		return syncIssuePlan{}, err
@@ -240,6 +236,9 @@ func beginIssueSync(ctx context.Context, opts Options, repo string, startedAt ti
 	repoID, err := selectedSyncRepository(ctx, tx, s.scope.Owner, repo)
 	if err != nil {
 		return syncIssuePlan{}, err
+	}
+	if opts.expectedRepositoryID != "" && repoID != opts.expectedRepositoryID {
+		return syncIssuePlan{}, failure("SOURCE_INCONSISTENT")
 	}
 	seq, snapshotID, err := latestIssueObservation(ctx, tx, repoID)
 	if err != nil {
@@ -290,15 +289,11 @@ func commitIssueSync(ctx context.Context, opts Options, plan syncIssuePlan, evid
 	if !syncID(plan.RunID) || !ok || (evidence.Full == nil) == (evidence.Delta == nil) {
 		return syncIssueResult{}, failure("SOURCE_INVALID")
 	}
-	s, err := openIssueStore(ctx, opts, true)
+	s, tx, err := openVerifiedIssueSyncWrite(ctx, opts)
 	if err != nil {
 		return syncIssueResult{}, err
 	}
 	defer s.close()
-	tx, err := s.db.db.BeginTx(ctx, nil)
-	if err != nil {
-		return syncIssueResult{}, sqliteError(err)
-	}
 	defer tx.Rollback()
 	principal, err := sourcePrincipalTx(ctx, s, tx)
 	if err != nil {
@@ -456,15 +451,15 @@ func finishIssueSync(ctx context.Context, opts Options, plan syncIssuePlan, stat
 	if !syncID(plan.RunID) || !ok || !startOK || finished.Before(started) || !(status == "cancelled" && code == "CANCELED" || status == "failed" && (code == "SOURCE_FAILED" || code == "RECONCILIATION_REQUIRED")) {
 		return failure("SOURCE_INVALID")
 	}
-	s, err := openIssueStore(ctx, opts, true)
+	writeOpts := opts
+	// Termination is allowed when repository naming becomes ambiguous; the
+	// original plan and source binding are checked inside the transaction.
+	writeOpts.expectedRepositoryID = ""
+	s, tx, err := openVerifiedIssueSyncWrite(ctx, writeOpts)
 	if err != nil {
 		return err
 	}
 	defer s.close()
-	tx, err := s.db.db.BeginTx(ctx, nil)
-	if err != nil {
-		return sqliteError(err)
-	}
 	defer tx.Rollback()
 	principal, err := sourcePrincipalTx(ctx, s, tx)
 	if err != nil {

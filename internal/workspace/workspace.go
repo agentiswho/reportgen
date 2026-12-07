@@ -34,6 +34,8 @@ type Options struct {
 	Projects               []int
 	Principal              *Principal
 	ExpectedWorkspaceID    string
+	expectedStore          os.FileInfo
+	expectedRepositoryID   string
 	afterStage             func() error
 }
 

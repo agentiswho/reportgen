@@ -106,6 +106,12 @@ func openIssueStoreMode(ctx context.Context, opts Options, write, allowRecovery 
 	if e != nil {
 		return nil, e
 	}
+	if opts.expectedStore != nil {
+		identity, statErr := s.store.Stat(".")
+		if statErr != nil || !os.SameFile(identity, opts.expectedStore) {
+			return nil, failure("WORKSPACE_STORE_MISMATCH")
+		}
+	}
 	if allowRecovery {
 		if e = recoverDatabase(ctx, s.store, s.timeout); e != nil {
 			return nil, e
