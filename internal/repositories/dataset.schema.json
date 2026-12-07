@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reportgen.invalid/schema/repositories-dataset-v1.json",
+  "title": "ReportGen repositories dataset v1",
+  "type": "object", "additionalProperties": false,
+  "required": ["schema_version", "dataset", "source", "workspace_id", "run_id", "owner", "owner_type", "owner_id", "observed_at", "status", "repositories", "has_more"],
+  "properties": {
+    "schema_version": {"const": 1}, "dataset": {"const": "repositories"},
+    "source": {"type": "object", "additionalProperties": false, "required": ["provider", "host"], "properties": {"provider": {"const": "github"}, "host": {"type": "string", "minLength": 1, "maxLength": 253}}},
+    "workspace_id": {"type": "string", "pattern": "^[a-f0-9]{32}$"}, "run_id": {"type": "string", "pattern": "^[a-f0-9]{32}$"},
+    "owner": {"type": "string", "minLength": 1}, "owner_type": {"enum": ["user", "organization"]}, "owner_id": {"$ref": "#/$defs/id"},
+    "observed_at": {"type": "string", "format": "date-time"}, "status": {"const": "complete"}, "has_more": {"type": "boolean"},
+    "repositories": {"type": "array", "maxItems": 500, "items": {"type": "object", "additionalProperties": false, "required": ["id", "name", "owner", "url", "visibility", "archived"], "properties": {
+      "id": {"$ref": "#/$defs/id"}, "name": {"type": "string", "minLength": 1}, "owner": {"type": "string", "minLength": 1}, "url": {"type": "string", "format": "uri"}, "visibility": {"enum": ["public", "private", "internal"]}, "archived": {"type": "boolean"}
+    }}}
+  },
+  "$defs": {"id": {"type": "string", "pattern": "^[1-9][0-9]{0,18}$"}}
+}

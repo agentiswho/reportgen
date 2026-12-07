@@ -19,7 +19,7 @@ func initialized(t *testing.T) string {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := workspace.Initialize(context.Background(), workspace.Options{Path: dir, Owner: "example", OwnerType: "organization"}); err != nil {
+	if _, err := workspace.Initialize(context.Background(), workspace.Options{Path: dir, Owner: "example", OwnerType: "organization", Repositories: []string{"app"}}); err != nil {
 		t.Fatal(err)
 	}
 	return dir
@@ -51,8 +51,8 @@ func TestQueryDoesNotNeedGitHub(t *testing.T) {
 			t.Fatal("query inspected gh")
 		}
 	}
-	if result.Status == "ready" {
-		t.Fatal("unimplemented query advertised ready")
+	if result.Status != "ready" || getCheck(t, result, "query_service").Status != "pass" {
+		t.Fatal("local query readiness incorrectly depends on GitHub")
 	}
 }
 
@@ -128,5 +128,24 @@ func TestMissingCLIRemainsVisibleWithInvalidConfig(t *testing.T) {
 	}
 	if getCheck(t, result, "workspace_config").Status != "fail" || getCheck(t, result, "github_cli").Status != "fail" {
 		t.Fatalf("independent checks: %+v", result)
+	}
+}
+
+func TestQueryWithoutRepositoryScopeWarns(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.Initialize(context.Background(), workspace.Options{Path: dir, Owner: "example", OwnerType: "organization"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	report, err := Run(context.Background(), Options{Path: dir, Feature: "query"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Status != "ready_with_warnings" || getCheck(t, report, "issue_query_scope").Status != "warn" || getCheck(t, report, "query_service").Status != "pass" {
+		t.Fatal("missing scope not reported")
 	}
 }

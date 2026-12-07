@@ -18,15 +18,18 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 type Resource string
 
 const (
-	Repository Resource = "repository"
-	Issues     Resource = "issues"
-	Pulls      Resource = "pulls"
-	Project    Resource = "project"
+	Repository     Resource = "repository"
+	RepositoryList Resource = "repository_list"
+	Issues         Resource = "issues"
+	Pulls          Resource = "pulls"
+	Project        Resource = "project"
 )
 
 type Capability string
@@ -54,6 +57,7 @@ type Request struct {
 	Repository    string
 	ProjectNumber int
 	Page          int
+	After         string
 	ETag          string
 }
 
@@ -90,6 +94,9 @@ type Client struct {
 	// An unexported seam permits controlled fake executables in package tests.
 	pinExecutable func(string) (*pinnedGH, error)
 }
+
+// Host returns the configured GitHub host for scope verification.
+func (c *Client) Host() string { return c.config.Host }
 
 func (c *Client) pin() (*pinnedGH, error) {
 	if c.pinExecutable != nil {
@@ -171,6 +178,9 @@ func (c *Client) allowed(owner, repo string) bool {
 	return matches(c.config.Include) && !matches(c.config.Exclude)
 }
 
+// AllowsRepository reports whether a repository name is inside the configured boundary.
+func (c *Client) AllowsRepository(owner, repo string) bool { return c.allowed(owner, repo) }
+
 const orgProjectQuery = `query($owner:String!,$number:Int!){organization(login:$owner){projectV2(number:$number){id number}}}`
 const userProjectQuery = `query($owner:String!,$number:Int!){user(login:$owner){projectV2(number:$number){id number}}}`
 
@@ -195,7 +205,7 @@ func (c *Client) Fetch(ctx context.Context, req Request) (Response, error) {
 	var input []byte
 	graphql := false
 	if req.Resource == Project {
-		if !strings.EqualFold(req.Owner, c.config.Owner) || c.config.OwnerType == "" || req.Repository != "" || req.Page != 0 || req.ETag != "" {
+		if !strings.EqualFold(req.Owner, c.config.Owner) || c.config.OwnerType == "" || req.Repository != "" || req.Page != 0 || req.After != "" || req.ETag != "" {
 			return Response{ExitCode: -1, Capability: Unknown}, &Error{Code: "GH_SCOPE_DENIED"}
 		}
 		if len(c.config.Projects) == 0 {
@@ -227,8 +237,18 @@ func (c *Client) Fetch(ctx context.Context, req Request) (Response, error) {
 		}{Owner: c.config.Owner, Number: req.ProjectNumber}})
 		args = []string{"api", graphqlEndpoint(c.config.Host), "--hostname", c.config.Host, "--method", "POST", "--include", "--header", "Content-Type: application/json", "--input", "-"}
 		graphql = true
+	} else if req.Resource == RepositoryList {
+		if len(c.config.Include) != 1 || c.config.Include[0] != "*" || len(c.config.Exclude) != 0 || !strings.EqualFold(req.Owner, c.config.Owner) || req.Repository != "" || req.ProjectNumber != 0 || req.Page < 1 || req.Page > 10000 || req.After != "" || req.ETag != "" || (c.config.OwnerType != "organization" && c.config.OwnerType != "user") {
+			return Response{ExitCode: -1, Capability: Unknown}, &Error{Code: "GH_SCOPE_DENIED"}
+		}
+		path, kind := "/users/"+c.config.Owner+"/repos", "owner"
+		if c.config.OwnerType == "organization" {
+			path, kind = "/orgs/"+c.config.Owner+"/repos", "public"
+		}
+		query := url.Values{"per_page": {"100"}, "page": {strconv.Itoa(req.Page)}, "sort": {"full_name"}, "direction": {"asc"}, "type": {kind}}
+		args = []string{"api", endpointBase(c.config.Host) + path + "?" + query.Encode(), "--hostname", c.config.Host, "--method", "GET", "--include"}
 	} else {
-		if !c.allowed(req.Owner, req.Repository) || req.ProjectNumber != 0 || req.Page < 0 || req.Page > 1000000 {
+		if !c.allowed(req.Owner, req.Repository) || req.ProjectNumber != 0 || req.Page < 0 || req.Page > 1000000 || len(req.After) > 2048 || !utf8.ValidString(req.After) || strings.IndexFunc(req.After, unicode.IsControl) >= 0 || req.After != "" && (req.Resource != Issues || req.Page < 2) {
 			return Response{ExitCode: -1, Capability: Unknown}, &Error{Code: "GH_SCOPE_DENIED"}
 		}
 		endpoint := endpointBase(c.config.Host) + "/repos/" + req.Owner + "/" + req.Repository
@@ -250,6 +270,9 @@ func (c *Client) Fetch(ctx context.Context, req Request) (Response, error) {
 				page = 1
 			}
 			q := url.Values{"per_page": {"100"}, "page": {strconv.Itoa(page)}, "state": {"all"}}
+			if req.After != "" {
+				q.Set("after", req.After)
+			}
 			endpoint += "?" + q.Encode()
 		}
 		args = []string{"api", endpoint, "--hostname", c.config.Host, "--method", "GET", "--include"}
@@ -405,10 +428,17 @@ func parseResponse(execResult execution, graphql bool) (Response, error) {
 	defer parsed.Body.Close()
 	result.Status = parsed.StatusCode
 	result.Headers = map[string]string{}
-	for _, key := range []string{"ETag", "Link", "Retry-After", "X-RateLimit-Remaining", "X-RateLimit-Reset", "X-RateLimit-Resource"} {
+	for _, key := range []string{"ETag", "Retry-After", "X-RateLimit-Remaining", "X-RateLimit-Reset", "X-RateLimit-Resource"} {
 		if value := parsed.Header.Get(key); value != "" && len(value) <= 4096 && !strings.ContainsAny(value, "\r\n\x00") {
 			result.Headers[key] = value
 		}
+	}
+	if links := parsed.Header.Values("Link"); len(links) > 0 {
+		value := strings.Join(links, ", ")
+		if value == "" || len(value) > 4096 || strings.ContainsAny(value, "\r\n\x00") {
+			return result, &Error{Code: "GH_RESPONSE_INVALID"}
+		}
+		result.Headers["Link"] = value
 	}
 	if value := result.Headers["Retry-After"]; value != "" {
 		if seconds, err := strconv.ParseInt(value, 10, 32); err == nil && seconds >= 0 {
@@ -468,8 +498,13 @@ func parseResponse(execResult execution, graphql bool) (Response, error) {
 		var envelope struct {
 			Data   json.RawMessage `json:"data"`
 			Errors []struct {
-				Type string `json:"type"`
-				Path []any  `json:"path"`
+				Type       string `json:"type"`
+				Path       []any  `json:"path"`
+				Extensions struct {
+					Code      string `json:"code"`
+					TypeName  string `json:"typeName"`
+					FieldName string `json:"fieldName"`
+				} `json:"extensions"`
 			} `json:"errors"`
 		}
 		if err := json.Unmarshal(body, &envelope); err != nil || (len(envelope.Data) == 0 && len(envelope.Errors) == 0) {
@@ -481,6 +516,9 @@ func parseResponse(execResult execution, graphql bool) (Response, error) {
 			switch problem.Type {
 			case "FORBIDDEN", "NOT_FOUND", "RATE_LIMITED", "UNPROCESSABLE":
 				kind = problem.Type
+			}
+			if problem.Extensions.Code == "undefinedField" && problem.Extensions.TypeName == "Issue" && problem.Extensions.FieldName == "issueType" {
+				kind = "ISSUE_TYPE_UNSUPPORTED"
 			}
 			result.GraphQLErrors = append(result.GraphQLErrors, GraphQLError{Type: kind, Path: safeGraphQLPath(problem.Path)})
 			if kind == "FORBIDDEN" {
@@ -556,10 +594,14 @@ func safeGraphQLPath(path []any) []string {
 	for _, value := range path {
 		name, ok := value.(string)
 		if !ok {
+			if number, yes := value.(float64); yes && number >= 0 && number <= 100 && number == float64(int(number)) {
+				result = append(result, "*")
+				continue
+			}
 			return nil
 		}
 		switch name {
-		case "organization", "user", "projectV2", "id", "number":
+		case "organization", "user", "projectV2", "id", "number", "repository", "issues", "nodes", "issueType":
 			result = append(result, name)
 		default:
 			return nil

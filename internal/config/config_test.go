@@ -136,3 +136,16 @@ func TestMissingFilesAndSchema(t *testing.T) {
 		t.Fatalf("schema: %v", err)
 	}
 }
+
+func TestIssueBodyCollectionPolicyCannotBeWeakened(t *testing.T) {
+	global := fixture(t, "schema_version: 1\ncollection: {include_issue_bodies: false}\n")
+	workspace := fixture(t, "schema_version: 1\ncollection: {include_issue_bodies: true}\n")
+	result := Load(Options{GlobalPath: global, GlobalRequired: true, WorkspacePath: workspace, WorkspaceRequired: true})
+	if result.Valid || len(result.Diagnostics) == 0 || result.Diagnostics[0].Code != "POLICY_DENIED" {
+		t.Fatal("global body restriction was weakened")
+	}
+	result = Load(Options{WorkspacePath: workspace, WorkspaceRequired: true})
+	if !result.Valid {
+		t.Fatal("explicit body opt-in was rejected without a restriction")
+	}
+}

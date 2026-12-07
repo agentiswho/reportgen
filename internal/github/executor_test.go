@@ -78,6 +78,26 @@ func TestArgumentArrayAndConditionalRead(t *testing.T) {
 	}
 }
 
+func TestIssueCursorIsEncodedAsOneArgument(t *testing.T) {
+	c, err := newTestClient(Config{Host: "github.com", Owner: "example", Include: []string{"*"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	argsFile := filepath.Join(t.TempDir(), "args")
+	t.Setenv("REPORTGEN_FAKE_ARGS", argsFile)
+	c.gh = fakeGH(t, `printf '%s\n' "$@" > "$REPORTGEN_FAKE_ARGS"; printf 'HTTP/2.0 200 OK\r\n\r\n[]'`)
+	if _, err := c.Fetch(context.Background(), Request{Resource: Issues, Owner: "example", Repository: "app", Page: 2, After: "cursor+/="}); err != nil {
+		t.Fatal(err)
+	}
+	args, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(args), "after=cursor%2B%2F%3D") {
+		t.Fatal("cursor was not URL encoded")
+	}
+}
+
 func TestRequestIsolatesGlobalConfigAndPreservesHostAuthPath(t *testing.T) {
 	original := t.TempDir()
 	if err := os.WriteFile(filepath.Join(original, "config.yml"), []byte("http_unix_socket: /synthetic/unsafe.sock\n"), 0o600); err != nil {
@@ -404,6 +424,18 @@ func TestParseGHResponseEvidence(t *testing.T) {
 	}
 }
 
+func TestLinkHeadersAreCompleteAndBounded(t *testing.T) {
+	raw := "HTTP/2.0 200 OK\r\nLink: <https://api.github.com/a>; rel=\"prev\"\r\nLink: <https://api.github.com/b>; rel=\"next\"\r\n\r\n[]"
+	response, err := parseResponse(execution{stdout: []byte(raw), exitCode: 0}, false)
+	if err != nil || !strings.Contains(response.Headers["Link"], `rel="prev"`) || !strings.Contains(response.Headers["Link"], `rel="next"`) {
+		t.Fatal("multiple Link fields were not retained")
+	}
+	raw = "HTTP/2.0 200 OK\r\nLink: <https://api.github.com/" + strings.Repeat("a", 5000) + ">; rel=\"next\"\r\n\r\n[]"
+	if _, err := parseResponse(execution{stdout: []byte(raw), exitCode: 0}, false); code(err) != "GH_RESPONSE_INVALID" {
+		t.Fatalf("oversized Link silently dropped: %s", code(err))
+	}
+}
+
 func TestHTTPFailuresAndEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		name, script, want string
@@ -718,5 +750,86 @@ func TestWritableExecutableIsRejectedBeforeRunning(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatal("untrusted executable ran")
+	}
+}
+
+func TestIssueGraphQLUsesFixedQueryAndSafeVariables(t *testing.T) {
+	c, err := newTestClient(Config{Host: "github.com", Owner: "example", Include: []string{"app"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodyFile := filepath.Join(t.TempDir(), "body")
+	t.Setenv("REPORTGEN_FAKE_BODY", bodyFile)
+	c.gh = fakeGH(t, `cat > "$REPORTGEN_FAKE_BODY"; printf 'HTTP/2.0 200 OK\r\n\r\n{"data":{"viewer":{"databaseId":100}}}'`)
+	_, err = c.IssueGraphQL(context.Background(), IssueGraphQLRequest{Owner: "example", Repository: "app", After: "cursor+/=", IncludeBody: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(bodyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Query     string         `json:"query"`
+		Variables map[string]any `json:"variables"`
+	}
+	if json.Unmarshal(body, &doc) != nil || doc.Query != issuePageQuery || doc.Variables["after"] != "cursor+/=" || doc.Variables["includeBody"] != true {
+		t.Fatal("query or variables changed")
+	}
+	for _, request := range []IssueGraphQLRequest{{Owner: "other", Repository: "app"}, {Owner: "example", Repository: "app", After: "invalid\n"}, {Owner: "example", Repository: "app", Number: 1, IncludeBody: true}} {
+		if _, err := c.IssueGraphQL(context.Background(), request); code(err) != "GH_SCOPE_DENIED" {
+			t.Fatal("invalid query accepted")
+		}
+	}
+}
+
+func TestIssueTypeGraphQLFailuresAreClassifiedWithoutMessages(t *testing.T) {
+	raw := `HTTP/2.0 200 OK
+
+{"data":{"viewer":{"databaseId":100}},"errors":[{"type":"FORBIDDEN","path":["repository","issues","nodes",0,"issueType"],"message":"synthetic private detail"}]}`
+	response, err := parseResponse(execution{stdout: []byte(strings.ReplaceAll(raw, `\r\n`, "\r\n"))}, true)
+	if code(err) != "GH_PARTIAL" || len(response.GraphQLErrors) != 1 || strings.Join(response.GraphQLErrors[0].Path, "/") != "repository/issues/nodes/*/issueType" {
+		t.Fatal("issue type permission path not retained safely")
+	}
+	raw = `HTTP/2.0 200 OK\r\n\r\n{"errors":[{"extensions":{"code":"undefinedField","typeName":"Issue","fieldName":"issueType"}}]}`
+	response, err = parseResponse(execution{stdout: []byte(strings.ReplaceAll(raw, `\r\n`, "\r\n"))}, true)
+	if err == nil || len(response.GraphQLErrors) != 1 || response.GraphQLErrors[0].Type != "ISSUE_TYPE_UNSUPPORTED" {
+		t.Fatal("unsupported issue type was not classified")
+	}
+}
+
+func TestRepositoryListUsesOnlyConfiguredOwnerAndEndpoint(t *testing.T) {
+	for _, tc := range []struct{ ownerType, path, kind string }{{"user", "/users/example/repos?", "owner"}, {"organization", "/orgs/example/repos?", "public"}} {
+		c, err := newTestClient(Config{Host: "github.com", Owner: "example", OwnerType: tc.ownerType, Include: []string{"*"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		argsFile := filepath.Join(t.TempDir(), "args")
+		t.Setenv("REPORTGEN_FAKE_ARGS", argsFile)
+		c.gh = fakeGH(t, `printf '%s\n' "$@" > "$REPORTGEN_FAKE_ARGS"; printf 'HTTP/2.0 200 OK\r\n\r\n[]'`)
+		if _, err = c.Fetch(context.Background(), Request{Resource: RepositoryList, Owner: "example", Page: 2}); err != nil {
+			t.Fatal(err)
+		}
+		args, err := os.ReadFile(argsFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(args), tc.path) || !strings.Contains(string(args), "type="+tc.kind) || !strings.Contains(string(args), "page=2") {
+			t.Fatal("wrong bounded repository-list request")
+		}
+		if _, err = c.Fetch(context.Background(), Request{Resource: RepositoryList, Owner: "other", Page: 1}); code(err) != "GH_SCOPE_DENIED" {
+			t.Fatal("other owner accepted")
+		}
+	}
+}
+
+func TestRepositoryListRejectsFilteredScopeBeforeExecution(t *testing.T) {
+	c, err := newTestClient(Config{Host: "github.com", Owner: "example", OwnerType: "organization", Include: []string{"app*"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.gh = "unavailable"
+	if _, err = c.Fetch(context.Background(), Request{Resource: RepositoryList, Owner: "example", Page: 1}); code(err) != "GH_SCOPE_DENIED" {
+		t.Fatal("filtered owner-wide REST request was not denied")
 	}
 }

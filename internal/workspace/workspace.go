@@ -19,7 +19,7 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-const schemaVersion = 1
+const schemaVersion = 3
 const manifestVersion = 1
 const applicationID = 1380405319
 
@@ -33,6 +33,7 @@ type Options struct {
 	Repositories           []string
 	Projects               []int
 	Principal              *Principal
+	ExpectedWorkspaceID    string
 	afterStage             func() error
 }
 
@@ -76,7 +77,7 @@ var migrations = []migration{{version: 1, apply: func(ctx context.Context, tx *s
 		}
 	}
 	return nil
-}}}
+}}, issueMigration(), repositoryMigration()}
 
 // Initialize stages a new workspace without replacing an existing config or
 // workspace. A nil principal means authentication is not yet available.

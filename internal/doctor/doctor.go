@@ -50,7 +50,7 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 	if err := ctx.Err(); err != nil {
 		return Report{}, err
 	}
-	_, cfgErr := workspace.Configuration(workspace.Options{Path: opts.Path})
+	cfg, cfgErr := workspace.Configuration(workspace.Options{Path: opts.Path})
 	if cfgErr != nil {
 		add("workspace_config", "fail", "error", "Workspace configuration is unavailable or invalid.", "Initialize the workspace or correct its configuration.")
 		add("workspace_database", "unknown", "error", "Workspace database could not be checked.", "Resolve the configuration check first.")
@@ -94,10 +94,22 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 		}
 		add("github_auth", "unknown", "error", "GitHub authentication was not checked.", "A non-mutating authentication check is not available.")
 		add("github_scope", "unknown", "warning", "Repository and Project access have not been checked.", "Verify access when collection is available.")
-		add("collect_service", "fail", "error", "Collection is not implemented.", "Complete the collection feature before running it.")
+		add("collect_service", "pass", "error", "Issue and repository collection services are available.", "")
 	}
 	if feature == "all" || feature == "query" {
-		add("query_service", "fail", "error", "Issue queries are not implemented.", "Complete the query feature before running it.")
+		add("query_service", "pass", "error", "Issue and repository query services are available.", "")
+		if cfgErr != nil {
+			add("issue_query_scope", "unknown", "warning", "Issue query scope could not be checked.", "Resolve the configuration check first.")
+		} else {
+			source, _ := cfg.Config["source"].(map[string]any)
+			repos, _ := source["repositories"].(map[string]any)
+			include, _ := repos["include"].([]any)
+			if len(include) == 0 {
+				add("issue_query_scope", "warn", "warning", "No repository inclusion patterns are configured for issue queries.", "Configure source.repositories.include for the repositories to query.")
+			} else {
+				add("issue_query_scope", "pass", "warning", "Repository inclusion patterns are configured; exclusions still apply.", "")
+			}
+		}
 	}
 	if feature == "all" || feature == "mcp" {
 		add("mcp_service", "fail", "error", "The MCP server is not implemented.", "Complete the MCP feature before running it.")

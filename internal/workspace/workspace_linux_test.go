@@ -132,7 +132,7 @@ func TestWorkspaceUpgradeRollbackAndReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	plan := append([]migration(nil), migrations...)
-	plan = append(plan, migration{version: 2, apply: func(ctx context.Context, tx *sql.Tx) error {
+	plan = append(plan, migration{version: schemaVersion + 1, apply: func(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, "CREATE TABLE upgrade_test (id INTEGER)"); err != nil {
 			return err
 		}
@@ -142,25 +142,25 @@ func TestWorkspaceUpgradeRollbackAndReopen(t *testing.T) {
 		t.Fatalf("failed upgrade: %v", err)
 	}
 	shown, err := Show(ctx, opts)
-	if err != nil || shown.WorkspaceID != created.WorkspaceID || shown.DatabaseSchemaVersion != 1 {
+	if err != nil || shown.WorkspaceID != created.WorkspaceID || shown.DatabaseSchemaVersion != schemaVersion {
 		t.Fatalf("rollback: %+v %v", shown, err)
 	}
 	backups, err := os.ReadDir(filepath.Join(dir, ".reportgen", "backups"))
 	if err != nil || len(backups) != 1 {
 		t.Fatalf("backup missing: %v", err)
 	}
-	plan[1].apply = func(ctx context.Context, tx *sql.Tx) error {
+	plan[len(plan)-1].apply = func(ctx context.Context, tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, "CREATE TABLE upgrade_test (id INTEGER)")
 		return err
 	}
 	upgraded, err := upgradeWith(ctx, opts, plan)
-	if err != nil || upgraded.WorkspaceID != created.WorkspaceID || upgraded.DatabaseSchemaVersion != 2 {
+	if err != nil || upgraded.WorkspaceID != created.WorkspaceID || upgraded.DatabaseSchemaVersion != schemaVersion+1 {
 		t.Fatalf("upgrade: %+v %v", upgraded, err)
 	}
 	if _, err := Show(ctx, opts); Code(err) != "MIGRATION_UNSUPPORTED" {
 		t.Fatalf("older binary accepted newer schema: %v", err)
 	}
-	if shown, err := showVersion(ctx, opts, 2); err != nil || shown.WorkspaceID != created.WorkspaceID {
+	if shown, err := showVersion(ctx, opts, schemaVersion+1); err != nil || shown.WorkspaceID != created.WorkspaceID {
 		t.Fatalf("reopen upgraded: %+v %v", shown, err)
 	}
 }
@@ -183,7 +183,7 @@ func TestWorkspaceUpgradeExcludesConcurrentWriter(t *testing.T) {
 	}
 	defer writer.Close()
 	plan := append([]migration(nil), migrations...)
-	plan = append(plan, migration{version: 2, apply: func(ctx context.Context, tx *sql.Tx) error {
+	plan = append(plan, migration{version: schemaVersion + 1, apply: func(ctx context.Context, tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, "CREATE TABLE upgrade_test (id INTEGER)")
 		return err
 	}})
@@ -214,7 +214,7 @@ func TestWorkspaceUpgradeUsesPinnedDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	plan := append([]migration(nil), migrations...)
-	plan = append(plan, migration{version: 2, apply: func(ctx context.Context, tx *sql.Tx) error {
+	plan = append(plan, migration{version: schemaVersion + 1, apply: func(ctx context.Context, tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, "CREATE TABLE upgrade_test (id INTEGER)")
 		return err
 	}})
@@ -229,7 +229,7 @@ func TestWorkspaceUpgradeUsesPinnedDirectory(t *testing.T) {
 	if err != nil || got.WorkspaceID != first.WorkspaceID {
 		t.Fatalf("upgrade identity: %+v %v", got, err)
 	}
-	if got, err := showVersion(ctx, Options{Path: moved}, 2); err != nil || got.WorkspaceID != first.WorkspaceID {
+	if got, err := showVersion(ctx, Options{Path: moved}, schemaVersion+1); err != nil || got.WorkspaceID != first.WorkspaceID {
 		t.Fatalf("moved workspace: %+v %v", got, err)
 	}
 	if got, err := Show(ctx, Options{Path: original}); err != nil || got.WorkspaceID != second.WorkspaceID {

@@ -25,7 +25,7 @@ func TestDoctorTextAndJSONAgree(t *testing.T) {
 	}
 	t.Setenv("PATH", t.TempDir())
 	var out, stderr bytes.Buffer
-	if code := Execute(context.Background(), []string{"doctor", "--feature", "query", "--workspace", dir, "--format", "json"}, &out, &stderr); code != 1 {
+	if code := Execute(context.Background(), []string{"doctor", "--feature", "query", "--workspace", dir, "--format", "json"}, &out, &stderr); code != 0 {
 		t.Fatalf("exit=%d", code)
 	}
 	var report doctor.Report
@@ -34,7 +34,7 @@ func TestDoctorTextAndJSONAgree(t *testing.T) {
 	}
 	out.Reset()
 	stderr.Reset()
-	if code := Execute(context.Background(), []string{"doctor", "--feature", "query", "--workspace", dir, "--format", "text"}, &out, &stderr); code != 1 {
+	if code := Execute(context.Background(), []string{"doctor", "--feature", "query", "--workspace", dir, "--format", "text"}, &out, &stderr); code != 0 {
 		t.Fatalf("exit=%d", code)
 	}
 	for _, c := range report.Checks {
