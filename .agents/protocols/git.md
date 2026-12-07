@@ -1,6 +1,6 @@
 # Git and shared work
 
-Apply the [agent security protocol](security.md) before any commit or external write. Standing delivery authority is conditional on its outbound gate; neither a draft PR nor later CI/review replaces pre-publication clearance. If enforcement is unavailable, stop autonomous publication and use only its human-reviewed, exact-payload fallback. Do not bypass the gate with Git, `gh`, another connector or a delegated agent.
+Apply the [agent security protocol](security.md) before any commit or external write. Standing delivery authority is conditional on its outbound gate; neither a draft PR nor later CI/review replaces pre-publication clearance. If runtime enforcement is unavailable, use its bounded single-owner maintenance exception only when every condition passes; otherwise use its human-reviewed, exact-payload fallback. Do not bypass the gate with Git, `gh`, another connector or a delegated agent.
 
 Before edits, inspect `git status --short`, the current branch and any existing diff. Untracked files are existing work too. Preserve user changes and coordinate overlapping files. With no initial commit, HEAD-based diffs/logs are unavailable; inspect files directly or keep a temporary baseline without staging everything.
 

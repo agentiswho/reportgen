@@ -1,6 +1,6 @@
 # Agent Security and Information Disclosure Protocol
 
-**Version:** 1.0 | **Status:** Proposed mandatory operating policy
+**Version:** 1.1 | **Status:** Mandatory operating policy with owner-authorized single-owner maintenance exception
 
 ## 1. Scope and authority
 
@@ -86,7 +86,19 @@ For each operation:
 5. **Bind and send** — only the checked exact payload, destination and operation may be submitted. Runtime should bind approval to a digest and policy version; re-scan changed data, destinations, attachments, refs or versions. Do not approve one representation then submit another. Do not send raw drafts to external scanners or reviewers.
 6. **Verify** — read back the authorized result and report safe evidence. Record policy decision, rule ID, action type, safe target alias/reference, opaque operation ID, timestamp and policy version in restricted audit storage. Do not store payload bodies, raw scanner findings, secret values or personal paths in security logs.
 
-A policy decision failure blocks the affected action, not necessarily the entire task. Continue unrelated safe local work and report an abstract blocker to the authorized owner (not on a public issue if the report itself discloses sensitive details). No automatic retry with weaker rules. If runtime enforcement is not available, state that explicitly; do not use autonomous external publication as a substitute for an enforced gate. Use a human-reviewed sanitized payload via an authorized channel until the gate is available.
+A policy decision failure blocks the affected action, not necessarily the entire task. Continue unrelated safe local work and report an abstract blocker to the authorized owner (not on a public issue if the report itself discloses sensitive details). No automatic retry with weaker rules. If runtime enforcement is not available, state that explicitly. Use the bounded maintenance exception below when every condition is satisfied; otherwise use a human-reviewed sanitized payload via an authorized channel until the gate is available. Neither path establishes a runtime-enforced gate.
+
+### Single-owner repository maintenance exception
+
+The authenticated owner has authorized routine delivery of assigned work in the public `agentiswho/reportgen` repository without repeated human approval. This is a narrow procedural exception to the unavailable runtime-wide publication enforcement requirement, not an exception to confidentiality, platform restrictions or required verification. Apply it only when **all** conditions hold:
+
+1. The current user request or assigned Issue authorizes the work. The exact destination is this repository and its task-related GitHub surfaces. Commit, push, English PR creation/update, task-related Issue updates and normal PR merge may use standing authority; unrelated administration, collaborators, tags, releases, deployments and history rewrites are excluded.
+2. Independently classify the complete payload as PUBLIC, using only task-scoped, public-safe repository content and newly authored safe changes/evidence. Prior exposure alone is not clearance. Do not copy private files, raw execution context, local settings, logs, transcripts or unrelated source. Unknown, mixed, sensitive or ambiguous content cannot use this exception.
+3. Before each write, apply Steps 1–6 above and the checks in `scripts/README.md`. Run both the pinned offline secret scanner and privacy checks on exact text payloads, the staged index before commit, and every outgoing commit's full tree, filenames and metadata before push. Inspect commit messages and the approved noreply identity before commit. Secret scanning must cover staged bytes as well as reachable Git history; its stdin API can inspect prepared payloads. Missing/failed scans, unsupported artifacts, unknown refs or changed payloads block the write. Pattern matches do not establish classification by themselves.
+4. Bind the inspected bytes, destination, operation and reviewed revision locally (for example with digests in ignored restricted audit storage); recheck them immediately before sending. Keep independent review for consequential changes, including this policy, and require successful live CI, resolved blocking feedback and current-head verification before normal merge. Independent review can be provided by a separate agent who did not author the change; it does not imply a second human or GitHub account.
+5. Read back the result and retain only restricted, sanitized decision metadata. Report the absence of a universal runtime gate accurately. Never circumvent a sandbox denial, automatic-review rejection or live repository protection to use this exception.
+
+When these conditions pass, continue the authorized delivery loop without asking the owner to approve each patch, commit, push or PR again. A routine revision within the authorized scope requires fresh checks and affected independent review, not renewed owner authorization. Ask only for genuinely missing authority/information, a consequential decision outside scope, or exact human review of content that cannot qualify for this exception. Existing decisions remain valid unless the owner changes them.
 
 ### Public evidence contract
 
@@ -137,7 +149,7 @@ Incident priority: P0 for suspected live restricted credentials, active exfiltra
 
 ## 11. Verification and adoption gates
 
-Before enabling autonomous publication, demonstrate that the runtime, not merely the agent, can:
+Before enabling autonomous publication beyond the bounded Section 7 maintenance exception, demonstrate that the runtime, not merely the agent, can:
 
 - Reject synthetic home paths, private aliases, credentials, personal email, raw logs and sensitive local settings in every supported write channel. Accept approved repository-relative references and safe public evidence.
 - Detect protected content in structured fields, escaped paths, Markdown links/comments, commit metadata, multiline text and inspected artifacts; block uninspectable content and scanner failure. Keep logs free of matched values.

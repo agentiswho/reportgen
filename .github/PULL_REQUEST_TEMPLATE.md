@@ -1,4 +1,4 @@
-<!-- Before publication, apply the [agent security protocol](../.agents/protocols/security.md) to the exact title/body, outgoing commits and metadata, diff and attachments. Use classified, sanitized evidence and repository-relative paths. Missing required enforcement blocks autonomous publication; follow only the protocol's human-reviewed fallback. -->
+<!-- Before publication, apply the [agent security protocol](../.agents/protocols/security.md) to the exact title/body, outgoing commits and metadata, diff and attachments. Use classified, sanitized evidence and repository-relative paths. When runtime enforcement is missing, use the protocol's bounded single-owner maintenance exception only if every condition passes; otherwise use its human-reviewed fallback. -->
 
 ## Purpose and changes
 

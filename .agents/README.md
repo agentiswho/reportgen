@@ -19,7 +19,7 @@ One task does not need all six roles. The implementation owner can write tests; 
 
 | When | Read |
 | --- | --- |
-| Every task, before role/skill context, and every disclosure or trust-boundary crossing | [Agent security](protocols/security.md); mandatory for all roles and external writes, including Issue updates, commits and draft PRs. Missing enforcement blocks autonomous publication; follow its exact-payload human-review fallback. Policy text alone does not establish runtime enforcement. |
+| Every task, before role/skill context, and every disclosure or trust-boundary crossing | [Agent security](protocols/security.md); mandatory for all roles and external writes, including Issue updates, commits and draft PRs. When runtime enforcement is missing, use only its bounded single-owner maintenance exception if eligible; otherwise follow its exact-payload human-review fallback. Policy text alone does not establish runtime enforcement. |
 | Starting and completing work | [Task lifecycle](protocols/task-lifecycle.md), [Git](protocols/git.md), [verification/TDD](protocols/tdd.md) |
 | Assigning a role or coordinating overlapping work | [Profiles](protocols/profiles.md) |
 | Reviewing a consequential change | [Code review](protocols/code-review.md) |
