@@ -1,0 +1,70 @@
+package events
+
+import (
+	"context"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/agentiswho/reportgen/internal/github"
+)
+
+func TestNormalizeDetachesAndRejectsInvalidTimelineEvidence(t *testing.T) {
+	selected := scope()
+	source, err := Collect(context.Background(), &fakeSource{pages: []github.Response{fixture(assigned+","+closed, false, "")}}, selected, "100")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clone, err := Normalize(source, selected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clone.Events[1].Subject.Name = "changed"
+	if source.Events[1].Subject.Name != "person" {
+		t.Fatal("normalization retained a mutable alias")
+	}
+	for _, mutate := range []func(*Snapshot){
+		func(s *Snapshot) { s.IssueID = "2" },
+		func(s *Snapshot) { s.Coverage = "complete" },
+		func(s *Snapshot) { s.Events[0].Precision = "observed" },
+		func(s *Snapshot) { s.Events[0].OccurredAt = "2026-01-01T01:00:00+01:00" },
+		func(s *Snapshot) { s.Events = append(s.Events, s.Events[0]) },
+		func(s *Snapshot) { s.Events[1].Subject.ID = "not valid!" },
+	} {
+		value, err := Normalize(source, selected)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mutate(&value)
+		if _, err = Normalize(value, selected); err == nil {
+			t.Fatal("invalid evidence accepted")
+		}
+	}
+}
+
+func TestIssueNumberGraphQLBoundary(t *testing.T) {
+	if strconv.IntSize < 64 {
+		t.Skip("upper boundary cannot be represented on this architecture")
+	}
+	selected := scope()
+	selected.IssueNumber = 2147483647
+	p := fixture(closed, false, "")
+	p.Body = []byte(strings.Replace(string(p.Body), `"number":10`, `"number":2147483647`, 1))
+	valid, err := Collect(context.Background(), &fakeSource{pages: []github.Response{p}}, selected, "100")
+	if err != nil {
+		t.Fatal("maximum number rejected", err)
+	}
+	if _, err = Normalize(valid, selected); err != nil {
+		t.Fatal("maximum number rejected at persistence boundary", err)
+	}
+	above := int64(2147483648)
+	selected.IssueNumber = int(above)
+	source := &fakeSource{}
+	if _, err = Collect(context.Background(), source, selected, "100"); err == nil || len(source.calls) != 0 {
+		t.Fatal("out-of-range number reached source")
+	}
+	valid.IssueNumber = int(above)
+	if _, err = Normalize(valid, selected); err == nil {
+		t.Fatal("out-of-range number accepted at persistence boundary")
+	}
+}

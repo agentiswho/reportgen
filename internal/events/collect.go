@@ -117,7 +117,7 @@ type page struct {
 // Collect verifies every page against the verified principal and the exact
 // retained repository and Issue identity. Only selected event types are covered.
 func Collect(ctx context.Context, source Source, scope Scope, principal string) (Snapshot, error) {
-	if source == nil || !strings.EqualFold(source.Host(), scope.Host) || !numeric(principal) || !numeric(scope.RepositoryID) || !numeric(scope.IssueID) || scope.IssueNumber < 1 {
+	if source == nil || !strings.EqualFold(source.Host(), scope.Host) || !numeric(principal) || !numeric(scope.RepositoryID) || !numeric(scope.IssueID) || scope.IssueNumber < 1 || int64(scope.IssueNumber) > 2147483647 {
 		return Snapshot{}, fail("SCOPE_INVALID")
 	}
 	client, err := github.New(github.Config{Host: scope.Host, Owner: scope.Owner, Include: []string{scope.Repository}})

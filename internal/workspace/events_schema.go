@@ -1,0 +1,23 @@
+package workspace
+
+import (
+	"context"
+	"database/sql"
+)
+
+func eventMigration() migration {
+	return migration{version: 4, apply: func(ctx context.Context, tx *sql.Tx) error {
+		for _, statement := range []string{
+			`CREATE TABLE timeline_event_entities (id TEXT PRIMARY KEY, repository_id TEXT NOT NULL REFERENCES issue_repositories(id), issue_id TEXT NOT NULL REFERENCES issue_entities(id), event_type TEXT NOT NULL, occurred_at TEXT NOT NULL, subject_key TEXT)`,
+			`CREATE TABLE timeline_event_versions (id TEXT PRIMARY KEY, event_id TEXT NOT NULL REFERENCES timeline_event_entities(id), content_digest BLOB NOT NULL, content_json BLOB NOT NULL, UNIQUE(event_id,content_digest), UNIQUE(id,event_id))`,
+			`CREATE TABLE timeline_event_runs (id TEXT PRIMARY KEY, repository_id TEXT NOT NULL REFERENCES issue_repositories(id), issue_id TEXT NOT NULL REFERENCES issue_entities(id), observed_at TEXT NOT NULL, coverage TEXT NOT NULL, since TEXT)`,
+			`CREATE TABLE timeline_event_run_items (run_id TEXT NOT NULL REFERENCES timeline_event_runs(id), event_id TEXT NOT NULL REFERENCES timeline_event_entities(id), version_id TEXT NOT NULL, PRIMARY KEY(run_id,event_id), FOREIGN KEY(version_id,event_id) REFERENCES timeline_event_versions(id,event_id))`,
+			`CREATE INDEX timeline_event_runs_issue ON timeline_event_runs(issue_id,observed_at)`,
+		} {
+			if _, err := tx.ExecContext(ctx, statement); err != nil {
+				return err
+			}
+		}
+		return nil
+	}}
+}

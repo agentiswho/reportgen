@@ -34,7 +34,7 @@ type IssueTimelineRequest struct {
 // IssueTimelineGraphQL permits one configured Issue and a validated cursor.
 // Its consumer must verify the viewer, repository and Issue on every page.
 func (c *Client) IssueTimelineGraphQL(ctx context.Context, req IssueTimelineRequest) (Response, error) {
-	if !c.allowed(req.Owner, req.Repository) || req.Number < 1 || len(req.After) > 2048 || !utf8.ValidString(req.After) || strings.IndexFunc(req.After, unicode.IsControl) >= 0 || req.Since != nil && (req.Since.IsZero() || req.Since.UTC().Year() < 1 || req.Since.UTC().Year() > 9999) {
+	if !c.allowed(req.Owner, req.Repository) || req.Number < 1 || int64(req.Number) > 2147483647 || len(req.After) > 2048 || !utf8.ValidString(req.After) || strings.IndexFunc(req.After, unicode.IsControl) >= 0 || req.Since != nil && (req.Since.IsZero() || req.Since.UTC().Year() < 1 || req.Since.UTC().Year() > 9999) {
 		return Response{ExitCode: -1, Capability: Unknown}, &Error{Code: "GH_SCOPE_DENIED"}
 	}
 	var after, since any
