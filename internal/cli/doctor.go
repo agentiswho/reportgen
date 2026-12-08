@@ -29,8 +29,11 @@ func doctorCommand(format *string) *cobra.Command {
 				return outputError{err}
 			}
 		} else {
+			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Feature: %s\n", result.Feature); err != nil {
+				return outputError{err}
+			}
 			for _, check := range result.Checks {
-				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "[%s] %s: %s\n", strings.ToUpper(check.Status), check.ID, check.Message); err != nil {
+				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "[%s] [%s] %s: %s\n", strings.ToUpper(check.Status), strings.ToUpper(check.Severity), check.ID, check.Message); err != nil {
 					return outputError{err}
 				}
 				if check.Suggestion != "" {

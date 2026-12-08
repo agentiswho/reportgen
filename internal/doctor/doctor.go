@@ -4,6 +4,7 @@ package doctor
 import (
 	"context"
 	"errors"
+	"runtime"
 
 	"github.com/agentiswho/reportgen/internal/github"
 	"github.com/agentiswho/reportgen/internal/workspace"
@@ -12,6 +13,7 @@ import (
 type Options struct {
 	Path, Feature string
 	probeVersion  func(context.Context) (github.Health, error)
+	platform      string
 }
 type Check struct {
 	ID         string `json:"id"`
@@ -39,6 +41,10 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 		return Report{}, errors.New("invalid feature")
 	}
 	r := Report{Feature: feature, Status: "ready", Checks: []Check{}}
+	platform := runtime.GOOS
+	if opts.platform != "" {
+		platform = opts.platform
+	}
 	add := func(id, status, severity, message, suggestion string) {
 		r.Checks = append(r.Checks, Check{ID: id, Status: status, Severity: severity, Message: message, Suggestion: suggestion})
 		if status == "fail" || status == "unknown" && severity == "error" {
@@ -94,10 +100,18 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 		}
 		add("github_auth", "unknown", "error", "GitHub authentication was not checked.", "A non-mutating authentication check is not available.")
 		add("github_scope", "unknown", "warning", "Repository and Project access have not been checked.", "Verify access when collection is available.")
-		add("collect_service", "pass", "error", "Issue and repository collection services are available.", "")
+		if platform == "linux" {
+			add("collect_service", "pass", "error", "Issue and repository collection services are available.", "")
+		} else {
+			add("collect_service", "fail", "error", "Issue and repository collection services are unavailable on this platform.", "Use a supported Linux environment.")
+		}
 	}
 	if feature == "all" || feature == "query" {
-		add("query_service", "pass", "error", "Issue and repository query services are available.", "")
+		if platform == "linux" {
+			add("query_service", "pass", "error", "Issue and repository query services are available.", "")
+		} else {
+			add("query_service", "fail", "error", "Issue and repository query services are unavailable on this platform.", "Use a supported Linux environment.")
+		}
 		if cfgErr != nil {
 			add("issue_query_scope", "unknown", "warning", "Issue query scope could not be checked.", "Resolve the configuration check first.")
 		} else {

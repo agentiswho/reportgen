@@ -56,6 +56,19 @@ func TestQueryDoesNotNeedGitHub(t *testing.T) {
 	}
 }
 
+func TestUnavailablePlatformDoesNotReportServicesReady(t *testing.T) {
+	dir := initialized(t)
+	probe := func(context.Context) (github.Health, error) {
+		return github.Health{Capabilities: map[string]github.Capability{"gh": github.Supported}}, nil
+	}
+	for _, tc := range []struct{ feature, id string }{{"query", "query_service"}, {"collect", "collect_service"}} {
+		report, err := Run(context.Background(), Options{Path: dir, Feature: tc.feature, probeVersion: probe, platform: "windows"})
+		if err != nil || report.Status != "not_ready" || getCheck(t, report, tc.id).Status != "fail" {
+			t.Fatalf("feature %s did not report unavailable service: %v", tc.feature, err)
+		}
+	}
+}
+
 func TestCollectReportsMissingCLIAndPDFIndependently(t *testing.T) {
 	dir := initialized(t)
 	t.Setenv("PATH", t.TempDir())
