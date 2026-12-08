@@ -191,6 +191,9 @@ type page struct {
 // Collect verifies every page against the verified principal and the exact
 // retained repository and Issue identity. Only selected event types are covered.
 func Collect(ctx context.Context, source Source, scope Scope, principal string) (Snapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return Snapshot{}, err
+	}
 	if source == nil || !strings.EqualFold(source.Host(), scope.Host) || !numeric(principal) || !numeric(scope.RepositoryID) || !numeric(scope.IssueID) || scope.IssueNumber < 1 || int64(scope.IssueNumber) > 2147483647 {
 		return Snapshot{}, fail("SCOPE_INVALID")
 	}
@@ -211,7 +214,13 @@ func Collect(ctx context.Context, source Source, scope Scope, principal string) 
 	after := ""
 	var total int
 	for pageNum := 0; pageNum < 1000; pageNum++ {
+		if err := ctx.Err(); err != nil {
+			return Snapshot{}, err
+		}
 		response, e := source.IssueTimelineGraphQL(ctx, github.IssueTimelineRequest{Owner: scope.Owner, Repository: scope.Repository, Number: scope.IssueNumber, After: after, Since: scope.Since})
+		if err := ctx.Err(); err != nil {
+			return Snapshot{}, err
+		}
 		if e != nil {
 			return Snapshot{}, e
 		}
@@ -253,7 +262,13 @@ func Collect(ctx context.Context, source Source, scope Scope, principal string) 
 			return Snapshot{}, fail("SOURCE_INCOMPLETE")
 		}
 		for _, node := range connection.Nodes {
+			if err := ctx.Err(); err != nil {
+				return Snapshot{}, err
+			}
 			event, e := parseEvent(node)
+			if err := ctx.Err(); err != nil {
+				return Snapshot{}, err
+			}
 			if e != nil {
 				return Snapshot{}, e
 			}
@@ -283,6 +298,9 @@ func Collect(ctx context.Context, source Source, scope Scope, principal string) 
 				}
 				return a.Before(b)
 			})
+			if err := ctx.Err(); err != nil {
+				return Snapshot{}, err
+			}
 			return out, nil
 		}
 		if info.End == nil || *info.End == "" || len(*info.End) > 2048 || !utf8.ValidString(*info.End) || strings.IndexFunc(*info.End, unicode.IsControl) >= 0 || cursors[*info.End] {
