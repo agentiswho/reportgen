@@ -1,6 +1,7 @@
 package events
 
 import (
+	"context"
 	"encoding/json"
 	"sort"
 	"strings"
@@ -12,6 +13,15 @@ import (
 // Normalize validates and detaches a collector result before persistence. The
 // scope must come from the trusted workspace, not from the source response.
 func Normalize(input Snapshot, scope Scope) (Snapshot, error) {
+	return NormalizeContext(context.Background(), input, scope)
+}
+
+// NormalizeContext checks cancellation between events and around encoding and
+// sorting. Individual JSON operations and sorting cannot be interrupted.
+func NormalizeContext(ctx context.Context, input Snapshot, scope Scope) (Snapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return Snapshot{}, err
+	}
 	client, err := github.New(github.Config{Host: scope.Host, Owner: scope.Owner, Include: []string{scope.Repository}})
 	if err != nil || !client.AllowsRepository(scope.Owner, scope.Repository) || !numeric(scope.RepositoryID) || !numeric(scope.IssueID) || scope.IssueNumber < 1 || int64(scope.IssueNumber) > 2147483647 {
 		return Snapshot{}, fail("SCOPE_INVALID")
@@ -36,6 +46,9 @@ func Normalize(input Snapshot, scope Scope) (Snapshot, error) {
 	seen := map[string]bool{}
 	total := 0
 	for _, event := range input.Events {
+		if err := ctx.Err(); err != nil {
+			return Snapshot{}, err
+		}
 		canonical, ok := timestamp(event.OccurredAt)
 		observed, observedOK := timestamp(event.ObservedAt)
 		exact := event.Origin == "github_timeline" && event.Precision == "exact" && ok && canonical == event.OccurredAt && event.ObservedAt == ""
@@ -84,12 +97,22 @@ func Normalize(input Snapshot, scope Scope) (Snapshot, error) {
 			return Snapshot{}, fail("SOURCE_LIMIT")
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return Snapshot{}, err
+	}
 	data, err := json.Marshal(input)
+	if err := ctx.Err(); err != nil {
+		return Snapshot{}, err
+	}
 	if err != nil || len(data) > 64<<20 {
 		return Snapshot{}, fail("SOURCE_LIMIT")
 	}
 	var out Snapshot
-	if json.Unmarshal(data, &out) != nil {
+	err = json.Unmarshal(data, &out)
+	if err := ctx.Err(); err != nil {
+		return Snapshot{}, err
+	}
+	if err != nil {
 		return Snapshot{}, fail("SOURCE_INVALID")
 	}
 	sort.Slice(out.Events, func(i, j int) bool {
@@ -107,5 +130,8 @@ func Normalize(input Snapshot, scope Scope) (Snapshot, error) {
 		}
 		return a.Before(b)
 	})
+	if err := ctx.Err(); err != nil {
+		return Snapshot{}, err
+	}
 	return out, nil
 }

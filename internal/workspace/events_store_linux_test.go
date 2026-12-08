@@ -24,6 +24,22 @@ func timelineFixture() (events.Scope, events.Snapshot) {
 	return scope, data
 }
 
+func TestSaveTimelineHonorsCanceledContextBeforeWorkspaceAccess(t *testing.T) {
+	scope, snapshot := timelineFixture()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	result, err := SaveTimeline(ctx, Options{Path: t.TempDir()}, scope, snapshot, time.Now())
+	if !errors.Is(err, context.Canceled) || result.RunID != "" {
+		t.Fatal("canceled save did not stop before workspace access", err)
+	}
+	deadline, release := context.WithDeadline(context.Background(), time.Unix(1, 0))
+	defer release()
+	result, err = SaveTimeline(deadline, Options{Path: t.TempDir()}, scope, snapshot, time.Now())
+	if !errors.Is(err, context.DeadlineExceeded) || result.RunID != "" {
+		t.Fatal("expired save did not stop before workspace access", err)
+	}
+}
+
 func TestObservedTimelineMigrationPreservesEvidence(t *testing.T) {
 	cleanConfigEnvironment(t)
 	ctx := context.Background()

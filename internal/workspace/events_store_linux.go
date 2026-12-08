@@ -22,8 +22,11 @@ import (
 // be exposed to untrusted callers or an external/MCP adapter. Disclosure policy
 // enforcement must be integrated before enabling that adapter.
 func SaveTimeline(ctx context.Context, opts Options, scope events.Scope, source events.Snapshot, observedAt time.Time) (TimelineCollectionInfo, error) {
-	canonical, err := events.Normalize(source, scope)
+	canonical, err := events.NormalizeContext(ctx, source, scope)
 	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return TimelineCollectionInfo{}, err
+		}
 		return TimelineCollectionInfo{}, failure("SOURCE_INVALID")
 	}
 	observed := observedAt.UTC()

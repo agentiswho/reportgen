@@ -11,4 +11,6 @@ The command verifies the retained Issue before contacting GitHub, then binds col
 
 The receipt reports `coverage: selected_types_only` and exits with code 7 (`SOURCE_PARTIAL`): other timeline types and full historical coverage have not been established. `--since` limits the source request and does not by itself establish complete prior history or a synchronization checkpoint. Repeated observations retain historical event versions. The current service does not yet expose an events query or derive observed-only changes.
 
+If cancellation or a deadline occurs while validating the collected events, the operation returns no normalized result and does not begin persistence. Individual JSON encoding, decoding and sorting operations cannot be interrupted mid-operation; cancellation is checked around them.
+
 This draft must be integrated with disclosure policy and the bounded query service before delivery or use by MCP or external adapters. Its storage function accepts caller-supplied evidence and is restricted to the trusted collection path; it does not independently authenticate a caller.

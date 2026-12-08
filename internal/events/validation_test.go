@@ -3,12 +3,48 @@ package events
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/agentiswho/reportgen/internal/github"
 )
+
+type cancelDuringValidation struct {
+	context.Context
+	calls int
+}
+
+func (c *cancelDuringValidation) Err() error {
+	c.calls++
+	if c.calls >= 10 {
+		return context.Canceled
+	}
+	return nil
+}
+
+func TestNormalizeContextDiscardsCanceledTimeline(t *testing.T) {
+	selected := scope()
+	input := Snapshot{RepositoryID: selected.RepositoryID, IssueID: selected.IssueID, IssueNumber: selected.IssueNumber, Coverage: "selected_types_only", Events: []Event{}}
+	for i := 0; i < 50; i++ {
+		input.Events = append(input.Events, Event{ID: fmt.Sprintf("event%d", i), Type: "closed", OccurredAt: "2026-01-01T00:00:00Z", Origin: "github_timeline", Precision: "exact", SubjectStatus: "not_applicable"})
+	}
+	ctx := &cancelDuringValidation{Context: context.Background()}
+	got, err := NormalizeContext(ctx, input, selected)
+	if !errors.Is(err, context.Canceled) || !reflect.DeepEqual(got, Snapshot{}) || ctx.calls < 10 {
+		t.Fatal("canceled normalization returned evidence", err)
+	}
+	deadline, cancel := context.WithDeadline(context.Background(), time.Unix(1, 0))
+	defer cancel()
+	got, err = NormalizeContext(deadline, input, selected)
+	if !errors.Is(err, context.DeadlineExceeded) || !reflect.DeepEqual(got, Snapshot{}) {
+		t.Fatal("deadline was not preserved", err)
+	}
+}
 
 func TestNormalizeDetachesAndRejectsInvalidTimelineEvidence(t *testing.T) {
 	selected := scope()
