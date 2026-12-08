@@ -3,6 +3,7 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -95,7 +96,10 @@ func SaveCatalog(ctx context.Context, opts Options, scope catalogs.Scope, source
 	}
 	digest := sha256.Sum256(encoded)
 	var snapshot string
-	err = tx.QueryRowContext(ctx, `SELECT id FROM catalog_snapshots WHERE repository_id=? AND kind=? AND content_digest=?`, repoID, canonical.Kind, digest[:]).Scan(&snapshot)
+	var retained []byte
+	// Verify the retained bytes before reuse. The length/type guard runs in
+	// SQLite, so corrupted or oversized values never enter a Go allocation.
+	err = tx.QueryRowContext(ctx, `SELECT CASE WHEN typeof(id)='text' AND length(CAST(id AS BLOB))=32 THEN id END,CASE WHEN typeof(content_json)='blob' AND length(content_json)=? THEN content_json END FROM catalog_snapshots WHERE repository_id=? AND kind=? AND content_digest=?`, len(encoded), repoID, canonical.Kind, digest[:]).Scan(&snapshot, &retained)
 	reused := err == nil
 	if errors.Is(err, sql.ErrNoRows) {
 		snapshot, err = randomID()
@@ -107,6 +111,15 @@ func SaveCatalog(ctx context.Context, opts Options, scope catalogs.Scope, source
 		}
 	} else if err != nil {
 		return CatalogCollectionInfo{}, sqliteError(err)
+	} else if !bytes.Equal(retained, encoded) {
+		return CatalogCollectionInfo{}, failure("DATABASE_ERROR")
+	}
+	if reused {
+		for _, c := range snapshot {
+			if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+				return CatalogCollectionInfo{}, failure("DATABASE_ERROR")
+			}
+		}
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO catalog_observations(snapshot_id,observed_at) VALUES(?,?)`, snapshot, observed.Format(time.RFC3339Nano)); err != nil {
 		return CatalogCollectionInfo{}, sqliteError(err)

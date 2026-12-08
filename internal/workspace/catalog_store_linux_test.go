@@ -23,6 +23,59 @@ func catalogScope() catalogs.Scope {
 func labelCatalog() catalogs.Snapshot {
 	return catalogs.Snapshot{Kind: github.CatalogLabels, Repository: issues.Repository{ID: "101", Owner: "example", Name: "app"}, Status: "pages_complete", Consistency: "non_atomic", Labels: []catalogs.Label{{ID: "node:labelA", Name: "Old", Color: "ffffff"}, {ID: "node:labelB", Name: "Unused", Color: "000000"}}}
 }
+
+func TestCatalogReuseRejectsCorruptRetainedContentAndRollsBack(t *testing.T) {
+	for _, corruption := range []struct{ name, update string }{
+		{"different bytes", `UPDATE catalog_snapshots SET content_json=x'7b7d' WHERE id=?`},
+		{"same length changed content", `UPDATE catalog_snapshots SET content_json=CAST(replace(CAST(content_json AS TEXT),'Old','Bad') AS BLOB) WHERE id=?`},
+		{"text instead of blob", `UPDATE catalog_snapshots SET content_json=CAST(content_json AS TEXT) WHERE id=?`},
+		{"oversized blob", `UPDATE catalog_snapshots SET content_json=zeroblob(67108865) WHERE id=?`},
+	} {
+		t.Run(corruption.name, func(t *testing.T) {
+			cleanConfigEnvironment(t)
+			ctx := context.Background()
+			dir := privateDir(t)
+			if _, err := Initialize(ctx, Options{Path: dir, Owner: "example", OwnerType: "organization", Repositories: []string{"app"}}); err != nil {
+				t.Fatal(err)
+			}
+			opts := Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}
+			if _, err := SaveIssues(ctx, opts, issueSnapshot("label"), time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			catalog := labelCatalog()
+			first, err := SaveCatalog(ctx, opts, catalogScope(), catalog, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			store, err := openIssueStore(ctx, opts, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = store.db.db.ExecContext(ctx, corruption.update, first.SnapshotID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = store.db.db.ExecContext(ctx, `DELETE FROM issue_labels WHERE id='node:labelB'`); err != nil {
+				t.Fatal(err)
+			}
+			store.close()
+			if result, err := SaveCatalog(ctx, opts, catalogScope(), catalog, time.Now()); Code(err) != "DATABASE_ERROR" || result.SnapshotID != "" {
+				t.Fatal("corrupt snapshot reused", err)
+			}
+			store, err = openIssueStore(ctx, opts, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.close()
+			var observations, added int
+			if err = store.db.db.QueryRowContext(ctx, `SELECT count(*) FROM catalog_observations`).Scan(&observations); err != nil || observations != 1 {
+				t.Fatal("failed reuse added observation", err)
+			}
+			if err = store.db.db.QueryRowContext(ctx, `SELECT count(*) FROM issue_labels WHERE id='node:labelB'`).Scan(&added); err != nil || added != 0 {
+				t.Fatal("failed reuse committed earlier identity", err)
+			}
+		})
+	}
+}
 func TestCatalogPersistenceRetainsRenamesAndNeverDeletesAbsentIdentities(t *testing.T) {
 	cleanConfigEnvironment(t)
 	ctx := context.Background()
