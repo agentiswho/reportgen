@@ -226,7 +226,13 @@ type graphEnvelope struct {
 }
 
 func fetch(ctx context.Context, source Source, request github.PullRequestGraphQLRequest, scope Scope, principal, expectedRepo string) (graphEnvelope, error) {
+	if err := ctx.Err(); err != nil {
+		return graphEnvelope{}, err
+	}
 	response, err := source.PullRequestGraphQL(ctx, request)
+	if canceled := ctx.Err(); canceled != nil {
+		return graphEnvelope{}, canceled
+	}
 	if err != nil {
 		return graphEnvelope{}, err
 	}
@@ -445,6 +451,9 @@ func connections(raw rawPR) []*connection {
 // Collect verifies the viewer and repository in every response and returns
 // data only after every requested PR and relation page is complete.
 func Collect(ctx context.Context, source Source, scope Scope, principal string) (Snapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return Snapshot{}, err
+	}
 	if source == nil || !strings.EqualFold(source.Host(), scope.Host) {
 		return Snapshot{}, fail("SCOPE_INVALID")
 	}
@@ -476,6 +485,9 @@ func Collect(ctx context.Context, source Source, scope Scope, principal string) 
 			return Snapshot{}, err
 		}
 		for _, node := range prs.Nodes {
+			if err := ctx.Err(); err != nil {
+				return Snapshot{}, err
+			}
 			var raw rawPR
 			if json.Unmarshal(node, &raw) != nil {
 				return Snapshot{}, fail("SOURCE_INVALID")
@@ -491,6 +503,9 @@ func Collect(ctx context.Context, source Source, scope Scope, principal string) 
 			var positions [5]string
 			var seenCursors [5]map[string]bool
 			for i, con := range connections(raw) {
+				if err := ctx.Err(); err != nil {
+					return Snapshot{}, err
+				}
 				seenCursors[i] = map[string]bool{}
 				positions[i], err = cursor(con, seenCursors[i])
 				if err != nil {
@@ -514,6 +529,9 @@ func Collect(ctx context.Context, source Source, scope Scope, principal string) 
 					return Snapshot{}, fail("SOURCE_INCOMPLETE")
 				}
 				for i, con := range connections(*r) {
+					if err := ctx.Err(); err != nil {
+						return Snapshot{}, err
+					}
 					if positions[i] == "" {
 						continue
 					}
@@ -550,6 +568,9 @@ func Collect(ctx context.Context, source Source, scope Scope, principal string) 
 		}
 		if next == "" {
 			sort.Slice(result.PullRequests, func(i, j int) bool { return result.PullRequests[i].Number < result.PullRequests[j].Number })
+			if err := ctx.Err(); err != nil {
+				return Snapshot{}, err
+			}
 			return result, nil
 		}
 		after = next
