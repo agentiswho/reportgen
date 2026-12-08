@@ -30,6 +30,9 @@ const maxPages = 10000
 // CollectPages reads an entire connection, failing instead of silently
 // truncating when a cursor is invalid, repeats or a configured bound is hit.
 func CollectPages(ctx context.Context, source PageSource, ref Reference, kind Kind) ([]Observation, Coverage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, Coverage{}, err
+	}
 	if source == nil || !validRef(ref) || !validKind(kind) {
 		return nil, Coverage{}, ErrInvalid
 	}
@@ -43,10 +46,10 @@ func CollectPages(ctx context.Context, source PageSource, ref Reference, kind Ki
 			return nil, Coverage{}, err
 		}
 		page, err := source.RelationshipPage(ctx, ref, kind, cursor)
-		if err != nil {
-			return nil, Coverage{}, err
+		if canceled := ctx.Err(); canceled != nil {
+			return nil, Coverage{}, canceled
 		}
-		if err := ctx.Err(); err != nil {
+		if err != nil {
 			return nil, Coverage{}, err
 		}
 		if page.Source != ref || page.Kind != kind || !validCapability(page.Capability) || !validCursor(page.Next) {
@@ -55,6 +58,9 @@ func CollectPages(ctx context.Context, source PageSource, ref Reference, kind Ki
 		if page.Capability != "supported" {
 			if pageNumber != 0 || len(page.Targets) != 0 || page.Next != "" || page.Complete {
 				return nil, Coverage{}, ErrInvalid
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, Coverage{}, err
 			}
 			return observed, Coverage{ref, kind, page.Capability, false}, nil
 		}
@@ -65,6 +71,9 @@ func CollectPages(ctx context.Context, source PageSource, ref Reference, kind Ki
 			return nil, Coverage{}, ErrInvalid
 		}
 		for _, target := range page.Targets {
+			if err := ctx.Err(); err != nil {
+				return nil, Coverage{}, err
+			}
 			if !validRef(target) || target.IssueID == ref.IssueID {
 				return nil, Coverage{}, ErrInvalid
 			}
@@ -85,6 +94,9 @@ func CollectPages(ctx context.Context, source PageSource, ref Reference, kind Ki
 			if page.Next != "" {
 				return nil, Coverage{}, ErrInvalid
 			}
+			if err := ctx.Err(); err != nil {
+				return nil, Coverage{}, err
+			}
 			return observed, Coverage{ref, kind, "supported", true}, nil
 		}
 		if page.Next == "" {
@@ -95,6 +107,9 @@ func CollectPages(ctx context.Context, source PageSource, ref Reference, kind Ki
 		}
 		cursors[page.Next] = true
 		cursor = page.Next
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, Coverage{}, err
 	}
 	return nil, Coverage{}, ErrInvalid
 }

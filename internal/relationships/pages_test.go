@@ -3,8 +3,51 @@ package relationships
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
+	"time"
 )
+
+type cancelDuringPage struct {
+	context.Context
+	checks int
+}
+
+func (c *cancelDuringPage) Err() error {
+	c.checks++
+	if c.checks >= 4 {
+		return context.Canceled
+	}
+	return nil
+}
+
+type canceledErrorSource struct{ cancel context.CancelFunc }
+
+func (s canceledErrorSource) RelationshipPage(context.Context, Reference, Kind, string) (Page, error) {
+	s.cancel()
+	return Page{}, errors.New("synthetic source error")
+}
+
+func TestCollectPagesCancellationDiscardsPageEvidence(t *testing.T) {
+	a, b, c := Reference{"1", "10"}, Reference{"1", "20"}, Reference{"1", "30"}
+	source := &pageFixture{pages: map[string]Page{"": {a, Child, "supported", []Reference{b, c}, "", true}}}
+	ctx := &cancelDuringPage{Context: context.Background()}
+	observed, coverage, err := CollectPages(ctx, source, a, Child)
+	if !errors.Is(err, context.Canceled) || observed != nil || !reflect.DeepEqual(coverage, Coverage{}) {
+		t.Fatal("canceled page returned evidence", err)
+	}
+	actual, cancel := context.WithCancel(context.Background())
+	observed, coverage, err = CollectPages(actual, canceledErrorSource{cancel}, a, Child)
+	if !errors.Is(err, context.Canceled) || observed != nil || !reflect.DeepEqual(coverage, Coverage{}) {
+		t.Fatal("source error masked cancellation", err)
+	}
+	deadline, release := context.WithDeadline(context.Background(), time.Unix(1, 0))
+	defer release()
+	observed, coverage, err = CollectPages(deadline, source, a, Child)
+	if !errors.Is(err, context.DeadlineExceeded) || observed != nil || !reflect.DeepEqual(coverage, Coverage{}) {
+		t.Fatal("deadline returned evidence", err)
+	}
+}
 
 type pageFixture struct {
 	pages map[string]Page
