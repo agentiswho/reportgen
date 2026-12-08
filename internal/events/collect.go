@@ -34,11 +34,32 @@ type Event struct {
 	ID            string   `json:"id"`
 	Type          string   `json:"type"`
 	OccurredAt    string   `json:"occurred_at"`
+	ObservedAt    string   `json:"observed_at,omitempty"`
 	Origin        string   `json:"origin"`
 	Precision     string   `json:"precision"`
 	SubjectStatus string   `json:"subject_status"`
 	Subject       *Subject `json:"subject,omitempty"`
 }
+
+// MarshalJSON emits a null occurrence time when only observation is known.
+func (e Event) MarshalJSON() ([]byte, error) {
+	var occurred *string
+	if e.OccurredAt != "" {
+		value := e.OccurredAt
+		occurred = &value
+	}
+	return json.Marshal(struct {
+		ID            string   `json:"id"`
+		Type          string   `json:"type"`
+		OccurredAt    *string  `json:"occurred_at"`
+		ObservedAt    string   `json:"observed_at,omitempty"`
+		Origin        string   `json:"origin"`
+		Precision     string   `json:"precision"`
+		SubjectStatus string   `json:"subject_status"`
+		Subject       *Subject `json:"subject,omitempty"`
+	}{e.ID, e.Type, occurred, e.ObservedAt, e.Origin, e.Precision, e.SubjectStatus, e.Subject})
+}
+
 type Snapshot struct {
 	RepositoryID string  `json:"repository_id"`
 	IssueID      string  `json:"issue_id"`

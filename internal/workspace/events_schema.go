@@ -21,3 +21,25 @@ func eventMigration() migration {
 		return nil
 	}}
 }
+
+func observedEventMigration() migration {
+	return migration{version: 5, apply: func(ctx context.Context, tx *sql.Tx) error {
+		for _, statement := range []string{
+			`CREATE TABLE timeline_event_entities_new (id TEXT PRIMARY KEY, repository_id TEXT NOT NULL REFERENCES issue_repositories(id), issue_id TEXT NOT NULL REFERENCES issue_entities(id), event_type TEXT NOT NULL, occurred_at TEXT, subject_key TEXT)`,
+			`INSERT INTO timeline_event_entities_new SELECT * FROM timeline_event_entities`,
+			`CREATE TABLE timeline_event_versions_new (id TEXT PRIMARY KEY, event_id TEXT NOT NULL REFERENCES timeline_event_entities_new(id), content_digest BLOB NOT NULL, content_json BLOB NOT NULL, UNIQUE(event_id,content_digest), UNIQUE(id,event_id))`,
+			`INSERT INTO timeline_event_versions_new SELECT * FROM timeline_event_versions`,
+			`CREATE TABLE timeline_event_run_items_new (run_id TEXT NOT NULL REFERENCES timeline_event_runs(id), event_id TEXT NOT NULL REFERENCES timeline_event_entities_new(id), version_id TEXT NOT NULL, PRIMARY KEY(run_id,event_id), FOREIGN KEY(version_id,event_id) REFERENCES timeline_event_versions_new(id,event_id))`,
+			`INSERT INTO timeline_event_run_items_new SELECT * FROM timeline_event_run_items`,
+			`DROP TABLE timeline_event_run_items`, `DROP TABLE timeline_event_versions`, `DROP TABLE timeline_event_entities`,
+			`ALTER TABLE timeline_event_entities_new RENAME TO timeline_event_entities`,
+			`ALTER TABLE timeline_event_versions_new RENAME TO timeline_event_versions`,
+			`ALTER TABLE timeline_event_run_items_new RENAME TO timeline_event_run_items`,
+		} {
+			if _, err := tx.ExecContext(ctx, statement); err != nil {
+				return err
+			}
+		}
+		return nil
+	}}
+}

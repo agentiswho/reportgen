@@ -83,19 +83,29 @@ func SaveTimeline(ctx context.Context, opts Options, scope events.Scope, source 
 		return TimelineCollectionInfo{}, sqliteError(err)
 	}
 	for _, event := range canonical.Events {
+		var occurrence any
+		if event.OccurredAt != "" {
+			occurrence = event.OccurredAt
+		}
+		if event.ObservedAt != "" {
+			when, parseErr := time.Parse(time.RFC3339Nano, event.ObservedAt)
+			if parseErr != nil || when.After(observed) {
+				return TimelineCollectionInfo{}, failure("SOURCE_INVALID")
+			}
+		}
 		var subjectKey any
 		if event.SubjectStatus == "available" && event.Subject != nil {
 			subjectKey = event.Subject.Type + ":" + event.Subject.ID
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO timeline_event_entities(id,repository_id,issue_id,event_type,occurred_at,subject_key) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`, event.ID, scope.RepositoryID, scope.IssueID, event.Type, event.OccurredAt, subjectKey); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO timeline_event_entities(id,repository_id,issue_id,event_type,occurred_at,subject_key) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`, event.ID, scope.RepositoryID, scope.IssueID, event.Type, occurrence, subjectKey); err != nil {
 			return TimelineCollectionInfo{}, sqliteError(err)
 		}
-		var oldRepo, oldIssue, oldType, oldTime string
-		var oldSubject sql.NullString
+		var oldRepo, oldIssue, oldType string
+		var oldTime, oldSubject sql.NullString
 		if err = tx.QueryRowContext(ctx, `SELECT repository_id,issue_id,event_type,occurred_at,subject_key FROM timeline_event_entities WHERE id=?`, event.ID).Scan(&oldRepo, &oldIssue, &oldType, &oldTime, &oldSubject); err != nil {
 			return TimelineCollectionInfo{}, sqliteError(err)
 		}
-		if oldRepo != scope.RepositoryID || oldIssue != scope.IssueID || oldType != event.Type || oldTime != event.OccurredAt || oldSubject.Valid && subjectKey != nil && oldSubject.String != subjectKey.(string) {
+		if oldRepo != scope.RepositoryID || oldIssue != scope.IssueID || oldType != event.Type || oldTime.Valid != (occurrence != nil) || oldTime.Valid && oldTime.String != event.OccurredAt || oldSubject.Valid && subjectKey != nil && oldSubject.String != subjectKey.(string) {
 			return TimelineCollectionInfo{}, failure("SOURCE_INCONSISTENT")
 		}
 		if !oldSubject.Valid && subjectKey != nil {

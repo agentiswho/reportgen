@@ -2,6 +2,7 @@ package events
 
 import (
 	"context"
+	"encoding/json"
 	"strconv"
 	"strings"
 	"testing"
@@ -66,5 +67,33 @@ func TestIssueNumberGraphQLBoundary(t *testing.T) {
 	valid.IssueNumber = int(above)
 	if _, err = Normalize(valid, selected); err == nil {
 		t.Fatal("out-of-range number accepted at persistence boundary")
+	}
+}
+
+func TestObservedOnlyRequiresObservationAndNoOccurrence(t *testing.T) {
+	selected := scope()
+	input := Snapshot{RepositoryID: selected.RepositoryID, IssueID: selected.IssueID, IssueNumber: selected.IssueNumber, Coverage: "selected_types_only", Events: []Event{{ID: "observed", Type: "closed", Origin: "snapshot_diff", Precision: "observed_only", ObservedAt: "2026-01-03T00:00:00Z", SubjectStatus: "not_applicable"}}}
+	if _, err := Normalize(input, selected); err != nil {
+		t.Fatal("observed event rejected", err)
+	}
+	for _, mutate := range []func(*Event){
+		func(e *Event) { e.OccurredAt = "2026-01-02T00:00:00Z" },
+		func(e *Event) { e.ObservedAt = "" },
+		func(e *Event) { e.Origin = "github_timeline" },
+	} {
+		item := input
+		item.Events = append([]Event(nil), input.Events...)
+		mutate(&item.Events[0])
+		if _, err := Normalize(item, selected); err == nil {
+			t.Fatal("invalid observed event accepted")
+		}
+	}
+}
+
+func TestExactEventSerializationRetainsVersionIdentity(t *testing.T) {
+	event := Event{ID: "legacy", Type: "closed", OccurredAt: "2026-01-01T00:00:00Z", Origin: "github_timeline", Precision: "exact", SubjectStatus: "not_applicable"}
+	encoded, err := json.Marshal(event)
+	if err != nil || string(encoded) != `{"id":"legacy","type":"closed","occurred_at":"2026-01-01T00:00:00Z","origin":"github_timeline","precision":"exact","subject_status":"not_applicable"}` {
+		t.Fatal("legacy event serialization changed", err)
 	}
 }

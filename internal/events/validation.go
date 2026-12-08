@@ -37,7 +37,10 @@ func Normalize(input Snapshot, scope Scope) (Snapshot, error) {
 	total := 0
 	for _, event := range input.Events {
 		canonical, ok := timestamp(event.OccurredAt)
-		if !opaque(event.ID) || seen[event.ID] || !ok || canonical != event.OccurredAt || event.Origin != "github_timeline" || event.Precision != "exact" {
+		observed, observedOK := timestamp(event.ObservedAt)
+		exact := event.Origin == "github_timeline" && event.Precision == "exact" && ok && canonical == event.OccurredAt && event.ObservedAt == ""
+		observedOnly := event.Origin == "snapshot_diff" && event.Precision == "observed_only" && event.OccurredAt == "" && observedOK && observed == event.ObservedAt
+		if !opaque(event.ID) || seen[event.ID] || !exact && !observedOnly {
 			return Snapshot{}, fail("SOURCE_INVALID")
 		}
 		seen[event.ID] = true
@@ -90,8 +93,15 @@ func Normalize(input Snapshot, scope Scope) (Snapshot, error) {
 		return Snapshot{}, fail("SOURCE_INVALID")
 	}
 	sort.Slice(out.Events, func(i, j int) bool {
-		a, _ := time.Parse(time.RFC3339Nano, out.Events[i].OccurredAt)
-		b, _ := time.Parse(time.RFC3339Nano, out.Events[j].OccurredAt)
+		at, bt := out.Events[i].OccurredAt, out.Events[j].OccurredAt
+		if at == "" {
+			at = out.Events[i].ObservedAt
+		}
+		if bt == "" {
+			bt = out.Events[j].ObservedAt
+		}
+		a, _ := time.Parse(time.RFC3339Nano, at)
+		b, _ := time.Parse(time.RFC3339Nano, bt)
 		if a.Equal(b) {
 			return strings.Compare(out.Events[i].ID, out.Events[j].ID) < 0
 		}

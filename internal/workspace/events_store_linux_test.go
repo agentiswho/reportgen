@@ -23,6 +23,95 @@ func timelineFixture() (events.Scope, events.Snapshot) {
 	}}
 	return scope, data
 }
+
+func TestObservedTimelineMigrationPreservesEvidence(t *testing.T) {
+	cleanConfigEnvironment(t)
+	ctx := context.Background()
+	dir := privateDir(t)
+	full := migrations
+	migrations = append([]migration(nil), full[:4]...)
+	_, err := Initialize(ctx, Options{Path: dir, Owner: "example", OwnerType: "organization", Repositories: []string{"app"}, Principal: &Principal{Host: "github.com", ID: "100"}})
+	migrations = full
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(filepath.Join(dir, ".reportgen", "store"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := openDatabase(ctx, root, false, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO issue_repositories(id,owner,name) VALUES('101','example','app')`,
+		`INSERT INTO issue_entities(id,repository_id,number) VALUES('1','101',10)`,
+		`INSERT INTO timeline_event_entities(id,repository_id,issue_id,event_type,occurred_at) VALUES('legacy','101','1','closed','2026-01-01T00:00:00Z')`,
+		`INSERT INTO timeline_event_versions(id,event_id,content_digest,content_json) VALUES('v','legacy',x'01',x'7b7d')`,
+		`INSERT INTO timeline_event_runs(id,repository_id,issue_id,observed_at,coverage) VALUES('r','101','1','2026-01-02T00:00:00Z','selected_types_only')`,
+		`INSERT INTO timeline_event_run_items(run_id,event_id,version_id) VALUES('r','legacy','v')`,
+	} {
+		if _, err = db.db.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+	root.Close()
+	plan := append([]migration(nil), full...)
+	actual := plan[4].apply
+	plan[4].apply = func(ctx context.Context, tx *sql.Tx) error {
+		if err := actual(ctx, tx); err != nil {
+			return err
+		}
+		return errors.New("synthetic migration failure")
+	}
+	if _, err = upgradeWith(ctx, Options{Path: dir}, plan); Code(err) != "MIGRATION_FAILED" {
+		t.Fatal("failed migration accepted", err)
+	}
+	if _, err = showVersion(ctx, Options{Path: dir}, 4); err != nil {
+		t.Fatal("version four rollback failed", err)
+	}
+	if _, err = Upgrade(ctx, Options{Path: dir}); err != nil {
+		t.Fatal("upgrade failed", err)
+	}
+	scope, data := timelineFixture()
+	data.Events = []events.Event{{ID: "observed", Type: "closed", Origin: "snapshot_diff", Precision: "observed_only", ObservedAt: "2026-01-03T00:00:00Z", SubjectStatus: "not_applicable"}}
+	opts := Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}
+	if _, err = SaveTimeline(ctx, opts, scope, data, time.Date(2026, 1, 3, 0, 1, 0, 0, time.UTC)); err != nil {
+		t.Fatal("observed event rejected", err)
+	}
+	store, err := openIssueStore(ctx, opts, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	rows, err := store.db.db.QueryContext(ctx, `PRAGMA foreign_key_check`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows.Next() {
+		rows.Close()
+		t.Fatal("foreign key integrity lost")
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		t.Fatal(err)
+	}
+	rows.Close()
+	var occurred sql.NullString
+	var raw []byte
+	if err = store.db.db.QueryRowContext(ctx, `SELECT e.occurred_at,v.content_json FROM timeline_event_entities e JOIN timeline_event_versions v ON v.event_id=e.id WHERE e.id='observed'`).Scan(&occurred, &raw); err != nil || occurred.Valid {
+		t.Fatal("occurrence was fabricated", err)
+	}
+	var object map[string]any
+	if json.Unmarshal(raw, &object) != nil || object["occurred_at"] != nil || object["observed_at"] != "2026-01-03T00:00:00Z" {
+		t.Fatal("observed evidence malformed")
+	}
+	var n int
+	if err = store.db.db.QueryRowContext(ctx, `SELECT count(*) FROM timeline_event_run_items WHERE run_id='r' AND event_id='legacy' AND version_id='v'`).Scan(&n); err != nil || n != 1 {
+		t.Fatal("legacy evidence lost", err)
+	}
+}
 func TestTimelinePersistencePreservesVersionsAndObservationScope(t *testing.T) {
 	cleanConfigEnvironment(t)
 	ctx := context.Background()
