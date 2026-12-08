@@ -30,6 +30,7 @@ const (
 	Issues         Resource = "issues"
 	Pulls          Resource = "pulls"
 	Project        Resource = "project"
+	Comments       Resource = "comments"
 )
 
 type Capability string
@@ -49,6 +50,8 @@ type Config struct {
 	Projects               []int
 	Timeout                time.Duration
 	MaxStdout, MaxStderr   int
+	AllowComments          bool
+	CommentIssues          map[string][]int
 }
 
 type Request struct {
@@ -59,6 +62,8 @@ type Request struct {
 	Page          int
 	After         string
 	ETag          string
+	IssueNumber   int
+	Since         string
 }
 
 type GraphQLError struct {
@@ -145,6 +150,33 @@ func New(c Config) (*Client, error) {
 		}
 		seen[number] = true
 	}
+	if len(c.CommentIssues) > 1000 {
+		return nil, &Error{Code: "GH_SCOPE_INVALID"}
+	}
+	commentIssues := make(map[string][]int, len(c.CommentIssues))
+	total := 0
+	for repo, numbers := range c.CommentIssues {
+		name := strings.ToLower(repo)
+		if !repoName.MatchString(repo) || repo == "." || repo == ".." {
+			return nil, &Error{Code: "GH_SCOPE_INVALID"}
+		}
+		if _, exists := commentIssues[name]; exists {
+			return nil, &Error{Code: "GH_SCOPE_INVALID"}
+		}
+		total += len(numbers)
+		if total > 100000 {
+			return nil, &Error{Code: "GH_SCOPE_INVALID"}
+		}
+		seenIssues := make(map[int]bool, len(numbers))
+		for _, n := range numbers {
+			if n <= 0 || seenIssues[n] {
+				return nil, &Error{Code: "GH_SCOPE_INVALID"}
+			}
+			seenIssues[n] = true
+		}
+		commentIssues[name] = append([]int(nil), numbers...)
+	}
+	c.CommentIssues = commentIssues
 	if c.Timeout == 0 {
 		c.Timeout = 30 * time.Second
 	}
@@ -201,6 +233,9 @@ func graphqlEndpoint(host string) string {
 }
 
 func (c *Client) Fetch(ctx context.Context, req Request) (Response, error) {
+	if req.Resource != Comments && (req.IssueNumber != 0 || req.Since != "") {
+		return Response{ExitCode: -1, Capability: Unknown}, &Error{Code: "GH_SCOPE_DENIED"}
+	}
 	var args []string
 	var input []byte
 	graphql := false
@@ -261,6 +296,37 @@ func (c *Client) Fetch(ctx context.Context, req Request) (Response, error) {
 			endpoint += "/issues"
 		case Pulls:
 			endpoint += "/pulls"
+		case Comments:
+			if !c.config.AllowComments {
+				return Response{ExitCode: -1, Capability: Disabled}, &Error{Code: "GH_DISABLED"}
+			}
+			if req.IssueNumber <= 0 || req.Page < 1 || req.Page > 10000 || req.After != "" || req.ETag != "" {
+				return Response{ExitCode: -1, Capability: Unknown}, &Error{Code: "GH_SCOPE_DENIED"}
+			}
+			permitted := false
+			for _, n := range c.config.CommentIssues[strings.ToLower(req.Repository)] {
+				if n == req.IssueNumber {
+					permitted = true
+					break
+				}
+			}
+			if !permitted {
+				return Response{ExitCode: -1, Capability: Unknown}, &Error{Code: "GH_SCOPE_DENIED"}
+			}
+			if req.Since != "" {
+				if len(req.Since) > 40 {
+					return Response{ExitCode: -1, Capability: Unknown}, &Error{Code: "GH_SCOPE_DENIED"}
+				}
+				if _, err := time.Parse(time.RFC3339Nano, req.Since); err != nil {
+					return Response{ExitCode: -1, Capability: Unknown}, &Error{Code: "GH_SCOPE_DENIED"}
+				}
+			}
+			endpoint += "/issues/" + strconv.Itoa(req.IssueNumber) + "/comments"
+			q := url.Values{"per_page": {"100"}, "page": {strconv.Itoa(req.Page)}}
+			if req.Since != "" {
+				q.Set("since", req.Since)
+			}
+			endpoint += "?" + q.Encode()
 		default:
 			return Response{ExitCode: -1, Capability: Unknown}, &Error{Code: "GH_SCOPE_DENIED"}
 		}
