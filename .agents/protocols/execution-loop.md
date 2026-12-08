@@ -8,8 +8,9 @@ Read [security](security.md) first, then the agent/knowledge indexes. Interpret 
 
 | Intent | Route and boundary |
 | --- | --- |
-| Start/continue the project; work on the next task | Reconcile project state, then select in the current authorized milestone. “Next task” authorizes one work-item attempt; a general start/continue defaults to at most three. |
-| Continue until a milestone is delivered | Reconcile that milestone and loop within it until delivered or a stop condition applies. The explicit milestone scope replaces the three-item default, subject to harness limits. |
+| Start/continue the project | Reconcile project state and continue across eligible tasks and milestones until the authorized project outcome is delivered or a stop condition applies. Respect any explicit scope or budget. |
+| Work on the next task | Reconcile project state and own one work-item attempt unless the user authorizes a broader loop. |
+| Continue until a milestone is delivered | Reconcile that milestone and loop within it until delivered or a stop condition applies, subject to harness limits. |
 | Execute a specific Issue | Inspect that Issue, related PRs, ownership and prerequisites; use its appropriate existing profile and [task lifecycle](task-lifecycle.md). Stop at its bounded outcome. |
 | Direct user-requested work | Use the request and resulting PR under the existing direct-execution exception; no Issue or substitute task file is required. Stop at that outcome. |
 | Resume previous work | Investigate interrupted work and accessible checkpoints first. Resume only its authorized scope; do not infer a project-wide budget from “resume.” |
@@ -23,7 +24,7 @@ For project coordination, use project-manager responsibilities in the current se
 
 At project startup and after meaningful delivery, inspect the relevant local branch, working tree/untracked files, commits and worktrees; verify repository identity/access, remote branches, open Issues and PRs, active ownership, milestone, priorities and dependencies. Include review decisions, current-head checks, integration gates and applicable security restrictions. Inspect pending operating-policy/security PRs for overlap; do not adopt unaccepted policy or overwrite concurrent work.
 
-Use the user-selected milestone; otherwise reconcile the earliest incomplete milestone in the agreed [delivery roadmap](../docs/DELIVERY-PLAN.md) against live Issues/PRs and implementation evidence. Do not start a later milestone merely because it has no dependency. Resolve a material conflict in milestone intent before selecting. Finishing the current milestone ends the default invocation rather than authorizing the next milestone.
+Use the user-selected milestone; otherwise reconcile the earliest incomplete milestone in the agreed [delivery roadmap](../docs/DELIVERY-PLAN.md) against live Issues/PRs and implementation evidence. Do not start a later milestone merely because it has no dependency. Resolve a material conflict in milestone intent before selecting. When project-wide execution is authorized, reconcile and select the next milestone after delivery; a milestone-bounded request ends at its stated outcome.
 
 Start with active work/PRs and a small candidate set in that milestone, then inspect candidate bodies, claims and native dependencies. Refresh only changed/relevant state after delivery; do not repeatedly fetch the entire backlog. Local files and executed evidence establish implementation. Memory/handoffs are supporting historical context, not live status. In particular:
 
@@ -89,7 +90,7 @@ Keep security clearance separate from engineering review. Every commit, push, Is
 
 After observed delivery, reconcile affected Issues/PRs, ownership, prerequisites and newly executable work. For a project/milestone request, continue to the next eligible item within scope and remaining budget; do not stop merely because one task shipped. A bounded Issue/direct/review request ends at its requested outcome. A blocked item can be parked with an accessible checkpoint while unrelated authorized work advances.
 
-For unrestricted project-start/continue requests, the configurable default is **up to three meaningful work-item attempts per invocation within the current milestone**, constrained by the harness. An attempt means taking responsibility for an item to advance execution, recovery or delivery, not each command or stage. Returning to the same unresolved item does not reset its retry allowance or consume fictional new items. Explicit user scope/budget overrides the operational default.
+For project-wide requests, keep selecting eligible work after each task and milestone within the authorized scope and any explicit budget. A progress report, commit, completed task or context compaction is not project completion. Use a supported runtime goal when one is already active or the user explicitly requests one; follow its actual status and continuation controls. This protocol is guidance and does not itself schedule another turn. Never manufacture a continuation by overriding a paused or blocked goal, an interruption, a later user instruction or a security decision. If runtime continuation is unavailable, preserve the checkpoint and report that limitation rather than claiming automatic continuation is active.
 
 For the same unresolved failure, allow at most **two additional evidence-driven attempts** after the initial failure before reassessing/escalating; retry only with changed evidence or a plausible corrective action. Ordinary productive coding/debugging is not repeated failure. Do not retry identical unsuccessful operations, poll continuously, bypass security or weaken checks. Reassessment must change the plan or expose the blocker, not reset the retry count.
 
