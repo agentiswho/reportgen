@@ -217,3 +217,77 @@ func TestSyncWriterRejectsReplacedDatabaseInode(t *testing.T) {
 		t.Fatal("rejected writer changed the replacement database", err)
 	}
 }
+
+func TestIssueSyncResumesAfterProcessExitFollowingCommit(t *testing.T) {
+	if dir := os.Getenv("REPORTGEN_TEST_COMMITTED_SYNC_DIR"); dir != "" {
+		ctx := context.Background()
+		opts := Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}
+		now := time.Date(2026, 1, 4, 0, 0, 0, 0, time.UTC)
+		session, err := startIssueSyncSession(ctx, opts, "app", now, time.Minute, syncSourceClock{SourceDate: now, ReceivedAt: now})
+		if err != nil {
+			os.Exit(2)
+		}
+		fresh := issueSnapshot("label")
+		fresh.Issues[0].Title = "Changed"
+		fresh.Issues[0].UpdatedAt = "2026-01-03T00:00:00Z"
+		if _, err = session.commit(ctx, syncIssueEvidence{Full: &fresh}, now.Add(time.Minute)); err != nil {
+			os.Exit(3)
+		}
+		fmt.Println("committed")
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		return
+	}
+	cleanConfigEnvironment(t)
+	ctx := context.Background()
+	dir := privateDir(t)
+	if _, err := Initialize(ctx, Options{Path: dir, Owner: "example", OwnerType: "organization", Repositories: []string{"app"}}); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}
+	if _, err := SaveIssues(ctx, opts, issueSnapshot("label"), time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	childCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(childCtx, os.Args[0], "-test.run=^TestIssueSyncResumesAfterProcessExitFollowingCommit$")
+	cmd.Env = append(os.Environ(), "REPORTGEN_TEST_COMMITTED_SYNC_DIR="+dir)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stdin.Close(); _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	if line, readErr := bufio.NewReader(stdout).ReadString('\n'); readErr != nil || line != "committed\n" {
+		t.Fatal("child did not commit", readErr)
+	}
+	if err = cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+	then := time.Date(2026, 1, 4, 1, 0, 0, 0, time.UTC)
+	session, err := startIssueSyncSession(ctx, opts, "app", then, time.Minute, syncSourceClock{SourceDate: then, ReceivedAt: then})
+	if err != nil {
+		t.Fatal("could not resume committed run", err)
+	}
+	defer session.close()
+	if session.plan.Mode != "incremental" || session.plan.Since != "2026-01-03T23:58:59Z" {
+		t.Fatal("resume did not retain the committed checkpoint")
+	}
+	store, err := openIssueStore(ctx, opts, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	for query, want := range map[string]int{`SELECT count(*) FROM issue_observations`: 2, `SELECT count(*) FROM issue_sync_checkpoints`: 1, `SELECT count(*) FROM issue_sync_changes`: 1, `SELECT count(*) FROM issue_sync_versions`: 2, `SELECT count(*) FROM issue_sync_runs WHERE status='success'`: 1, `SELECT count(*) FROM issue_sync_runs WHERE status='failed'`: 0} {
+		var count int
+		if err = store.db.db.QueryRowContext(ctx, query).Scan(&count); err != nil || count != want {
+			t.Fatal("completed evidence changed after process exit", err)
+		}
+	}
+}
