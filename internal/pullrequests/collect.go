@@ -51,6 +51,12 @@ type ReviewRequestEvent struct {
 	CreatedAt string    `json:"created_at"`
 	Reviewer  *Reviewer `json:"reviewer"`
 }
+type ReviewDismissalEvent struct {
+	ID                  string  `json:"id"`
+	CreatedAt           string  `json:"created_at"`
+	PreviousReviewState string  `json:"previous_review_state"`
+	ReviewID            *string `json:"review_id"`
+}
 type IssueReference struct {
 	ID           string `json:"id"`
 	Number       int    `json:"number"`
@@ -59,28 +65,30 @@ type IssueReference struct {
 	Repository   string `json:"repository"`
 }
 type PullRequest struct {
-	ID                         string               `json:"id"`
-	Number                     int                  `json:"number"`
-	Title                      string               `json:"title"`
-	State                      string               `json:"state"`
-	Draft                      bool                 `json:"draft"`
-	ReviewDecision             *string              `json:"review_decision"`
-	ReviewDecisionTimeStatus   string               `json:"review_decision_time_status"`
-	BaseBranch                 string               `json:"base_branch"`
-	HeadBranch                 string               `json:"head_branch"`
-	CreatedAt                  string               `json:"created_at"`
-	UpdatedAt                  string               `json:"updated_at"`
-	ClosedAt                   *string              `json:"closed_at"`
-	MergedAt                   *string              `json:"merged_at"`
-	Labels                     []issues.Label       `json:"labels"`
-	Assignees                  []issues.Assignee    `json:"assignees"`
-	Reviews                    []Review             `json:"reviews"`
-	ReviewRequests             []ReviewRequest      `json:"review_requests"`
-	ReviewRequestEvents        []ReviewRequestEvent `json:"review_request_events"`
-	ReviewRequestHistoryStatus string               `json:"review_request_history_status"`
-	ClosingIssues              []IssueReference     `json:"closing_issues"`
-	ClosingIssuesStatus        string               `json:"closing_issues_status"`
-	OutOfScopeClosingIssues    *int                 `json:"out_of_scope_closing_issues"`
+	ID                           string                 `json:"id"`
+	Number                       int                    `json:"number"`
+	Title                        string                 `json:"title"`
+	State                        string                 `json:"state"`
+	Draft                        bool                   `json:"draft"`
+	ReviewDecision               *string                `json:"review_decision"`
+	ReviewDecisionTimeStatus     string                 `json:"review_decision_time_status"`
+	BaseBranch                   string                 `json:"base_branch"`
+	HeadBranch                   string                 `json:"head_branch"`
+	CreatedAt                    string                 `json:"created_at"`
+	UpdatedAt                    string                 `json:"updated_at"`
+	ClosedAt                     *string                `json:"closed_at"`
+	MergedAt                     *string                `json:"merged_at"`
+	Labels                       []issues.Label         `json:"labels"`
+	Assignees                    []issues.Assignee      `json:"assignees"`
+	Reviews                      []Review               `json:"reviews"`
+	ReviewRequests               []ReviewRequest        `json:"review_requests"`
+	ReviewRequestEvents          []ReviewRequestEvent   `json:"review_request_events"`
+	ReviewRequestHistoryStatus   string                 `json:"review_request_history_status"`
+	ReviewDismissalEvents        []ReviewDismissalEvent `json:"review_dismissal_events"`
+	ReviewDismissalHistoryStatus string                 `json:"review_dismissal_history_status"`
+	ClosingIssues                []IssueReference       `json:"closing_issues"`
+	ClosingIssuesStatus          string                 `json:"closing_issues_status"`
+	OutOfScopeClosingIssues      *int                   `json:"out_of_scope_closing_issues"`
 }
 type Snapshot struct {
 	Repository   issues.Repository `json:"repository"`
@@ -287,7 +295,7 @@ func newAccumulator(raw rawPR) (*accumulator, error) {
 	if raw.Decision != nil && *raw.Decision != "APPROVED" && *raw.Decision != "CHANGES_REQUESTED" && *raw.Decision != "REVIEW_REQUIRED" {
 		return nil, fail("SOURCE_INVALID")
 	}
-	a := &accumulator{item: PullRequest{ID: id, Number: raw.Number, Title: raw.Title, State: strings.ToLower(raw.State), Draft: *raw.Draft, ReviewDecision: raw.Decision, ReviewDecisionTimeStatus: "not_collected", BaseBranch: raw.Base, HeadBranch: raw.Head, CreatedAt: raw.Created, UpdatedAt: raw.Updated, ClosedAt: raw.Closed, MergedAt: raw.Merged, Labels: []issues.Label{}, Assignees: []issues.Assignee{}, Reviews: []Review{}, ReviewRequests: []ReviewRequest{}, ReviewRequestEvents: []ReviewRequestEvent{}, ReviewRequestHistoryStatus: "collected", ClosingIssues: []IssueReference{}, ClosingIssuesStatus: "not_collected"}}
+	a := &accumulator{item: PullRequest{ID: id, Number: raw.Number, Title: raw.Title, State: strings.ToLower(raw.State), Draft: *raw.Draft, ReviewDecision: raw.Decision, ReviewDecisionTimeStatus: "not_collected", BaseBranch: raw.Base, HeadBranch: raw.Head, CreatedAt: raw.Created, UpdatedAt: raw.Updated, ClosedAt: raw.Closed, MergedAt: raw.Merged, Labels: []issues.Label{}, Assignees: []issues.Assignee{}, Reviews: []Review{}, ReviewRequests: []ReviewRequest{}, ReviewRequestEvents: []ReviewRequestEvent{}, ReviewRequestHistoryStatus: "collected", ReviewDismissalEvents: []ReviewDismissalEvent{}, ReviewDismissalHistoryStatus: "collected", ClosingIssues: []IssueReference{}, ClosingIssuesStatus: "not_collected"}}
 	for i := range a.seen {
 		a.seen[i] = map[string]bool{}
 	}
@@ -395,6 +403,57 @@ func (a *accumulator) add(kind int, nodes []json.RawMessage) error {
 			key = id
 			a.item.ReviewRequests = append(a.item.ReviewRequests, ReviewRequest{ID: id, Reviewer: reviewer, TimeStatus: "not_collected"})
 		case 4:
+			var kind struct {
+				Type string `json:"__typename"`
+			}
+			if json.Unmarshal(raw, &kind) != nil {
+				return fail("SOURCE_INVALID")
+			}
+			if kind.Type == "ReviewDismissedEvent" {
+				if !hasFields(raw, "id", "createdAt", "previousReviewState", "review") {
+					return fail("SOURCE_INCOMPLETE")
+				}
+				var v struct {
+					ID       string          `json:"id"`
+					Created  string          `json:"createdAt"`
+					Previous string          `json:"previousReviewState"`
+					Review   json.RawMessage `json:"review"`
+				}
+				if json.Unmarshal(raw, &v) != nil {
+					return fail("SOURCE_INVALID")
+				}
+				id, err := opaqueID("dismissal-event:", v.ID)
+				if err != nil || !validTime(v.Created) {
+					return fail("SOURCE_INVALID")
+				}
+				switch v.Previous {
+				case "PENDING", "COMMENTED", "APPROVED", "CHANGES_REQUESTED", "DISMISSED":
+				default:
+					return fail("SOURCE_INVALID")
+				}
+				eventTime, _ := time.Parse(time.RFC3339Nano, v.Created)
+				created, _ := time.Parse(time.RFC3339Nano, a.item.CreatedAt)
+				if eventTime.Before(created) {
+					return fail("SOURCE_INCONSISTENT")
+				}
+				var reviewID *string
+				if string(v.Review) != "null" {
+					var review struct {
+						ID string `json:"id"`
+					}
+					if !hasFields(v.Review, "id") || json.Unmarshal(v.Review, &review) != nil {
+						return fail("SOURCE_INCOMPLETE")
+					}
+					rid, err := opaqueID("review:", review.ID)
+					if err != nil {
+						return err
+					}
+					reviewID = &rid
+				}
+				key = id
+				a.item.ReviewDismissalEvents = append(a.item.ReviewDismissalEvents, ReviewDismissalEvent{ID: id, CreatedAt: v.Created, PreviousReviewState: v.Previous, ReviewID: reviewID})
+				break
+			}
 			if !hasFields(raw, "__typename", "id", "createdAt", "requestedReviewer") {
 				return fail("SOURCE_INCOMPLETE")
 			}
@@ -544,6 +603,9 @@ func Collect(ctx context.Context, source Source, scope Scope, principal string) 
 					}
 				}
 			}
+			sort.Slice(acc.item.ReviewDismissalEvents, func(i, j int) bool {
+				return acc.item.ReviewDismissalEvents[i].ID < acc.item.ReviewDismissalEvents[j].ID
+			})
 			sort.Slice(acc.item.ReviewRequestEvents, func(i, j int) bool { return acc.item.ReviewRequestEvents[i].ID < acc.item.ReviewRequestEvents[j].ID })
 			sort.Slice(acc.item.Labels, func(i, j int) bool { return acc.item.Labels[i].ID < acc.item.Labels[j].ID })
 			sort.Slice(acc.item.Assignees, func(i, j int) bool { return acc.item.Assignees[i].ID < acc.item.Assignees[j].ID })

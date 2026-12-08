@@ -7,8 +7,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -196,6 +198,8 @@ func TestRequestEventsMigrationPreservesVersionFourSnapshot(t *testing.T) {
 	data, _ := json.Marshal(old)
 	var core map[string]any
 	_ = json.Unmarshal(data, &core)
+	delete(core, "review_dismissal_events")
+	delete(core, "review_dismissal_history_status")
 	delete(core, "review_request_events")
 	delete(core, "review_request_history_status")
 	data, _ = json.Marshal(core)
@@ -224,12 +228,185 @@ func TestRequestEventsMigrationPreservesVersionFourSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := QueryPullRequests(ctx, Options{Path: dir}, "app", snapshotID, 10)
-	if err != nil || len(got.Items) != 1 || got.Items[0].ReviewRequestHistoryStatus != "not_collected" || got.Items[0].ReviewRequestEvents == nil || len(got.Items[0].ReviewRequestEvents) != 0 || got.Items[0].ReviewRequests[0].TimeStatus != "not_collected" {
+	if err != nil || len(got.Items) != 1 || got.Items[0].ReviewDismissalHistoryStatus != "not_collected" || got.Items[0].ReviewDismissalEvents == nil || got.Items[0].ReviewRequestHistoryStatus != "not_collected" || got.Items[0].ReviewRequestEvents == nil || len(got.Items[0].ReviewRequestEvents) != 0 || got.Items[0].ReviewRequests[0].TimeStatus != "not_collected" {
 		t.Fatal("v4 snapshot changed on migration")
 	}
 	fresh := pullRequestSnapshot("APPROVED")
 	fresh.PullRequests[0].ReviewRequestEvents = []pullrequests.ReviewRequestEvent{{ID: "request-event:a", Action: "requested", CreatedAt: "2026-01-01T01:00:00Z"}}
 	if _, err = SavePullRequests(ctx, Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}, fresh, time.Now()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDismissalEvidencePersistsAndLegacyIsExplicit(t *testing.T) {
+	cleanConfigEnvironment(t)
+	ctx := context.Background()
+	dir := privateDir(t)
+	if _, err := Initialize(ctx, Options{Path: dir, Owner: "example", OwnerType: "organization", Repositories: []string{"app"}}); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}
+	legacy := pullRequestSnapshot("APPROVED")
+	old, err := SavePullRequests(ctx, opts, legacy, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Recreate a pre-dismissal core from the synthetic snapshot fixture.
+	root, err := os.OpenRoot(filepath.Join(dir, ".reportgen", "store"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := openDatabase(ctx, root, false, time.Second)
+	if err != nil {
+		root.Close()
+		t.Fatal(err)
+	}
+	var data string
+	if err := db.db.QueryRowContext(ctx, "SELECT data FROM pr_snapshot_items WHERE snapshot_id=?", old.SnapshotID).Scan(&data); err != nil {
+		t.Fatal(err)
+	}
+	var core map[string]any
+	if err := json.Unmarshal([]byte(data), &core); err != nil {
+		t.Fatal(err)
+	}
+	delete(core, "review_dismissal_events")
+	delete(core, "review_dismissal_history_status")
+	oldData, err := json.Marshal(core)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.db.ExecContext(ctx, "UPDATE pr_snapshot_items SET data=? WHERE snapshot_id=?", string(oldData), old.SnapshotID); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	root.Close()
+	id := "review:review_a"
+	current := pullRequestSnapshot("APPROVED")
+	current.PullRequests[0].ReviewDismissalHistoryStatus = "collected"
+	current.PullRequests[0].ReviewDismissalEvents = []pullrequests.ReviewDismissalEvent{{ID: "dismissal-event:a", CreatedAt: "2026-01-02T03:00:00Z", PreviousReviewState: "CHANGES_REQUESTED", ReviewID: &id}, {ID: "dismissal-event:b", CreatedAt: "2026-01-02T04:00:00Z", PreviousReviewState: "APPROVED"}}
+	fresh, err := SavePullRequests(ctx, opts, current, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := QueryPullRequests(ctx, Options{Path: dir}, "app", fresh.SnapshotID, 10)
+	if err != nil || len(got.Items) != 1 {
+		t.Fatalf("query failed: %v", err)
+	}
+	pr := got.Items[0]
+	if pr.ReviewDismissalHistoryStatus != "collected" || len(pr.ReviewDismissalEvents) != 2 || pr.ReviewDismissalEvents[0].ReviewID == nil || *pr.ReviewDismissalEvents[0].ReviewID != id || pr.ReviewDismissalEvents[1].ReviewID != nil || pr.ReviewDismissalEvents[0].CreatedAt != "2026-01-02T03:00:00Z" || pr.ReviewDecisionTimeStatus != "not_collected" {
+		t.Fatal("dismissal evidence lost")
+	}
+	prior, err := QueryPullRequests(ctx, Options{Path: dir}, "app", old.SnapshotID, 10)
+	if err != nil || prior.Items[0].ReviewDismissalHistoryStatus != "not_collected" || prior.Items[0].ReviewDismissalEvents == nil || len(prior.Items[0].ReviewDismissalEvents) != 0 {
+		t.Fatal("legacy history misrepresented")
+	}
+	current.PullRequests[0].ReviewDismissalEvents[0].CreatedAt = "2025-01-01T00:00:00Z"
+	if _, err = SavePullRequests(ctx, opts, current, time.Now()); Code(err) != "SOURCE_INCONSISTENT" {
+		t.Fatal("invalid event accepted")
+	}
+}
+
+func TestPullRequestCoreSizeBoundaryAndAtomicSave(t *testing.T) {
+	core := `{"id":"pr:PR_node","number":10}`
+	atLimit := core + strings.Repeat(" ", (1<<20)-len(core))
+	if _, err := decodePullRequestCore(atLimit, "pr:PR_node", 10); err != nil {
+		t.Fatalf("existing limit rejected: %v", err)
+	}
+	if _, err := decodePullRequestCore(atLimit+" ", "pr:PR_node", 10); Code(err) != "DATABASE_ERROR" {
+		t.Fatal("oversized prior core was not rejected")
+	}
+	cleanConfigEnvironment(t)
+	ctx := context.Background()
+	dir := privateDir(t)
+	if _, err := Initialize(ctx, Options{Path: dir, Owner: "example", OwnerType: "organization", Repositories: []string{"app"}}); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}
+	old, err := SavePullRequests(ctx, opts, pullRequestSnapshot("APPROVED"), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	large := pullRequestSnapshot("APPROVED")
+	large.PullRequests[0].ReviewDismissalHistoryStatus = "collected"
+	for i := 0; i < 5000; i++ {
+		large.PullRequests[0].ReviewDismissalEvents = append(large.PullRequests[0].ReviewDismissalEvents, pullrequests.ReviewDismissalEvent{ID: fmt.Sprintf("dismissal-event:%05d%s", i, strings.Repeat("x", 200)), CreatedAt: "2026-01-02T03:00:00Z", PreviousReviewState: "APPROVED"})
+	}
+	if _, err := SavePullRequests(ctx, opts, large, time.Now()); Code(err) != "SOURCE_LIMIT" {
+		t.Fatalf("oversized new core: %v", err)
+	}
+	got, err := QueryPullRequests(ctx, Options{Path: dir}, "app", "", 10)
+	if err != nil || got.SnapshotID != old.SnapshotID || len(got.Items) != 1 {
+		t.Fatal("failed save changed the prior snapshot")
+	}
+}
+
+func TestDecodeDismissalHistoryRequiresPairedConsistentFields(t *testing.T) {
+	const event = `{"id":"dismissal-event:a","created_at":"2026-01-02T03:00:00Z","previous_review_state":"APPROVED","review_id":null}`
+	tests := []struct {
+		name, fields, status string
+		count                int
+		valid                bool
+	}{
+		{"legacy both absent", "", "not_collected", 0, true},
+		{"empty collected", `,"review_dismissal_events":[],"review_dismissal_history_status":"collected"`, "collected", 0, true},
+		{"empty uncollected", `,"review_dismissal_events":[],"review_dismissal_history_status":"not_collected"`, "not_collected", 0, true},
+		{"collected event", `,"review_dismissal_events":[` + event + `],"review_dismissal_history_status":"collected"`, "collected", 1, true},
+		{"events only empty", `,"review_dismissal_events":[]`, "", 0, false},
+		{"events only populated", `,"review_dismissal_events":[` + event + `]`, "", 0, false},
+		{"status only", `,"review_dismissal_history_status":"not_collected"`, "", 0, false},
+		{"empty status", `,"review_dismissal_events":[],"review_dismissal_history_status":""`, "", 0, false},
+		{"null status", `,"review_dismissal_events":[],"review_dismissal_history_status":null`, "", 0, false},
+		{"null events", `,"review_dismissal_events":null,"review_dismissal_history_status":"collected"`, "", 0, false},
+		{"unknown status", `,"review_dismissal_events":[],"review_dismissal_history_status":"partial"`, "", 0, false},
+		{"uncollected with event", `,"review_dismissal_events":[` + event + `],"review_dismissal_history_status":"not_collected"`, "", 0, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			item, err := decodePullRequestCore(`{"id":"pr:PR_node","number":10,"created_at":"2026-01-01T00:00:00Z"`+tc.fields+`}`, "pr:PR_node", 10)
+			if !tc.valid {
+				if Code(err) != "DATABASE_ERROR" {
+					t.Fatalf("expected DATABASE_ERROR, got %v", err)
+				}
+				return
+			}
+			if err != nil || item.ReviewDismissalHistoryStatus != tc.status || item.ReviewDismissalEvents == nil || len(item.ReviewDismissalEvents) != tc.count {
+				t.Fatalf("incorrect dismissal history: %v", err)
+			}
+		})
+	}
+}
+
+func TestDecodeDismissalHistoryRejectsInvalidEvents(t *testing.T) {
+	const valid = `{"id":"dismissal-event:a","created_at":"2026-01-02T03:00:00Z","previous_review_state":"APPROVED","review_id":"review:a"}`
+	cases := []struct {
+		name, events string
+		valid        bool
+	}{
+		{"valid", valid, true},
+		{"null", "null", false},
+		{"empty object", "{}", false},
+		{"invalid event id", strings.Replace(valid, "dismissal-event:a", "invalid", 1), false},
+		{"invalid time", strings.Replace(valid, "2026-01-02T03:00:00Z", "bad", 1), false},
+		{"time before pr", strings.Replace(valid, "2026-01-02T03:00:00Z", "2025-01-02T03:00:00Z", 1), false},
+		{"invalid state", strings.Replace(valid, "APPROVED", "UNKNOWN", 1), false},
+		{"invalid review id", strings.Replace(valid, "review:a", "bad", 1), false},
+		{"missing review id", strings.Replace(valid, `,"review_id":"review:a"`, "", 1), false},
+		{"duplicate id", valid + "," + valid, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			core := `{"id":"pr:PR_node","number":10,"created_at":"2026-01-01T00:00:00Z","review_dismissal_events":[` + tc.events + `],"review_dismissal_history_status":"collected"}`
+			_, err := decodePullRequestCore(core, "pr:PR_node", 10)
+			if tc.valid && err != nil {
+				t.Fatalf("valid event rejected: %v", err)
+			}
+			if !tc.valid && Code(err) != "DATABASE_ERROR" {
+				t.Fatalf("invalid event not rejected: %v", err)
+			}
+		})
+	}
+	item := pullrequests.PullRequest{ReviewDismissalEvents: make([]pullrequests.ReviewDismissalEvent, 10001)}
+	if validStoredDismissalEvents(item) {
+		t.Fatal("more than 10000 events accepted")
 	}
 }

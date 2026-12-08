@@ -142,3 +142,34 @@ func TestRequestEventBeforePRFails(t *testing.T) {
 		t.Fatal("event predating PR accepted")
 	}
 }
+
+func TestDismissalEventsPreserveEvidenceAcrossPages(t *testing.T) {
+	empty := fixtureConnection(`[]`, false, "")
+	rel := func(events string) string {
+		return `"labels":` + empty + `,"assignees":` + empty + `,"reviews":` + empty + `,"reviewRequests":` + empty + `,"timelineItems":` + events
+	}
+	firstEvents := fixtureConnection(`[{"__typename":"ReviewDismissedEvent","id":"dismiss_a","createdAt":"2026-01-01T04:00:00Z","previousReviewState":"CHANGES_REQUESTED","review":{"id":"review_a"}}]`, true, "next")
+	moreEvents := fixtureConnection(`[{"__typename":"ReviewDismissedEvent","id":"dismiss_b","createdAt":"2026-01-01T05:00:00Z","previousReviewState":"APPROVED","review":null}]`, false, "")
+	first := fixtureEnvelope("100", `"pullRequests":`+fixtureConnection(`[`+fixturePR(rel(firstEvents))+`]`, false, ""))
+	more := fixtureEnvelope("100", `"pullRequest":{"id":"PR_node","number":10,`+rel(moreEvents)+`}`)
+	collect := func(page string) (Snapshot, error) {
+		return Collect(context.Background(), &fakeSource{pages: []string{first, page}}, Scope{Host: "github.com", Owner: "example", Repository: "app", Include: []string{"app"}}, "100")
+	}
+	got, err := collect(more)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr := got.PullRequests[0]
+	if len(pr.ReviewDismissalEvents) != 2 || pr.ReviewDismissalHistoryStatus != "collected" || pr.ReviewDecisionTimeStatus != "not_collected" || pr.ReviewDismissalEvents[0].CreatedAt != "2026-01-01T04:00:00Z" || pr.ReviewDismissalEvents[0].ReviewID == nil || *pr.ReviewDismissalEvents[0].ReviewID != "review:review_a" || pr.ReviewDismissalEvents[1].ReviewID != nil {
+		t.Fatal("dismissal evidence lost or decision time inferred")
+	}
+	for _, broken := range []string{
+		strings.Replace(more, `"id":"dismiss_b"`, `"id":"dismiss_a"`, 1),
+		strings.Replace(more, `"createdAt":"2026-01-01T05:00:00Z"`, `"createdAt":"invalid"`, 1),
+		strings.Replace(more, `,"review":null`, "", 1),
+	} {
+		if _, err := collect(broken); err == nil {
+			t.Fatal("invalid dismissal event accepted")
+		}
+	}
+}

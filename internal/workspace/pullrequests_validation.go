@@ -26,6 +26,7 @@ func canonicalPullRequests(source pullrequests.Snapshot) (pullrequests.Snapshot,
 		return pullrequests.Snapshot{}, nil, failure("SOURCE_INVALID")
 	}
 	prs, numbers, reviews, requests, events := map[string]bool{}, map[int]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
+	dismissals := map[string]bool{}
 	labelDefinitions, assigneeDefinitions := map[string]string{}, map[string]string{}
 	size := int64(0)
 	for _, item := range source.PullRequests {
@@ -124,6 +125,29 @@ func canonicalPullRequests(source pullrequests.Snapshot) (pullrequests.Snapshot,
 			events[event.ID] = true
 			size += 512
 		}
+		if item.ReviewDismissalHistoryStatus == "" {
+			if item.ReviewDismissalEvents != nil {
+				return pullrequests.Snapshot{}, nil, failure("SOURCE_INVALID")
+			}
+		} else if item.ReviewDismissalEvents == nil || item.ReviewDismissalHistoryStatus != "collected" && item.ReviewDismissalHistoryStatus != "not_collected" || item.ReviewDismissalHistoryStatus == "not_collected" && len(item.ReviewDismissalEvents) != 0 || len(item.ReviewDismissalEvents) > 10000 {
+			return pullrequests.Snapshot{}, nil, failure("SOURCE_INVALID")
+		}
+		for _, event := range item.ReviewDismissalEvents {
+			if !validOpaqueID(event.ID, "dismissal-event:") || dismissals[event.ID] || !validIssueTime(event.CreatedAt) || event.ReviewID != nil && !validOpaqueID(*event.ReviewID, "review:") {
+				return pullrequests.Snapshot{}, nil, failure("SOURCE_INVALID")
+			}
+			switch event.PreviousReviewState {
+			case "PENDING", "COMMENTED", "APPROVED", "CHANGES_REQUESTED", "DISMISSED":
+			default:
+				return pullrequests.Snapshot{}, nil, failure("SOURCE_INVALID")
+			}
+			eventTime, _ := time.Parse(time.RFC3339Nano, event.CreatedAt)
+			if eventTime.Before(created) {
+				return pullrequests.Snapshot{}, nil, failure("SOURCE_INCONSISTENT")
+			}
+			dismissals[event.ID] = true
+			size += 512
+		}
 		if size > 64<<20 {
 			return pullrequests.Snapshot{}, nil, failure("SOURCE_LIMIT")
 		}
@@ -141,6 +165,11 @@ func canonicalPullRequests(source pullrequests.Snapshot) (pullrequests.Snapshot,
 	sort.Slice(result.PullRequests, func(i, j int) bool { return result.PullRequests[i].Number < result.PullRequests[j].Number })
 	for i := range result.PullRequests {
 		p := &result.PullRequests[i]
+		if p.ReviewDismissalHistoryStatus == "" {
+			p.ReviewDismissalHistoryStatus = "not_collected"
+			p.ReviewDismissalEvents = []pullrequests.ReviewDismissalEvent{}
+		}
+		sort.Slice(p.ReviewDismissalEvents, func(i, j int) bool { return p.ReviewDismissalEvents[i].ID < p.ReviewDismissalEvents[j].ID })
 		sort.Slice(p.ReviewRequestEvents, func(i, j int) bool { return p.ReviewRequestEvents[i].ID < p.ReviewRequestEvents[j].ID })
 		sort.Slice(p.Labels, func(i, j int) bool { return p.Labels[i].ID < p.Labels[j].ID })
 		sort.Slice(p.Assignees, func(i, j int) bool { return p.Assignees[i].ID < p.Assignees[j].ID })

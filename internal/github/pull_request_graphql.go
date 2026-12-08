@@ -9,17 +9,17 @@ import (
 )
 
 const pullRequestFields = `id number title state isDraft reviewDecision baseRefName headRefName createdAt updatedAt closedAt mergedAt`
-const reviewEventFields = `__typename ... on ReviewRequestedEvent{id createdAt requestedReviewer{__typename ... on User{id login} ... on Bot{id login} ... on Mannequin{id login} ... on Team{id slug} ... on EnterpriseTeam{id slug}}} ... on ReviewRequestRemovedEvent{id createdAt requestedReviewer{__typename ... on User{id login} ... on Bot{id login} ... on Mannequin{id login} ... on Team{id slug} ... on EnterpriseTeam{id slug}}}`
+const reviewEventFields = `__typename ... on ReviewDismissedEvent{id createdAt previousReviewState review{id}} ... on ReviewRequestedEvent{id createdAt requestedReviewer{__typename ... on User{id login} ... on Bot{id login} ... on Mannequin{id login} ... on Team{id slug} ... on EnterpriseTeam{id slug}}} ... on ReviewRequestRemovedEvent{id createdAt requestedReviewer{__typename ... on User{id login} ... on Bot{id login} ... on Mannequin{id login} ... on Team{id slug} ... on EnterpriseTeam{id slug}}}`
 const pullRequestRelations = `labels(first:100){nodes{id name color} pageInfo{hasNextPage endCursor}}
  assignees(first:100){nodes{databaseId login} pageInfo{hasNextPage endCursor}}
  reviews(first:100){nodes{id state createdAt submittedAt author{login __typename}} pageInfo{hasNextPage endCursor}}
  reviewRequests(first:100){nodes{id requestedReviewer{__typename ... on User{id login} ... on Bot{id login} ... on Mannequin{id login} ... on Team{id slug} ... on EnterpriseTeam{id slug}}} pageInfo{hasNextPage endCursor}}
- timelineItems(first:100,itemTypes:[REVIEW_REQUESTED_EVENT,REVIEW_REQUEST_REMOVED_EVENT]){nodes{` + reviewEventFields + `} pageInfo{hasNextPage endCursor}}`
+ timelineItems(first:100,itemTypes:[REVIEW_REQUESTED_EVENT,REVIEW_REQUEST_REMOVED_EVENT,REVIEW_DISMISSED_EVENT]){nodes{` + reviewEventFields + `} pageInfo{hasNextPage endCursor}}`
 const pullRequestRelationsMore = `labels(first:100,after:$labelsAfter){nodes{id name color} pageInfo{hasNextPage endCursor}}
  assignees(first:100,after:$assigneesAfter){nodes{databaseId login} pageInfo{hasNextPage endCursor}}
  reviews(first:100,after:$reviewsAfter){nodes{id state createdAt submittedAt author{login __typename}} pageInfo{hasNextPage endCursor}}
  reviewRequests(first:100,after:$requestsAfter){nodes{id requestedReviewer{__typename ... on User{id login} ... on Bot{id login} ... on Mannequin{id login} ... on Team{id slug} ... on EnterpriseTeam{id slug}}} pageInfo{hasNextPage endCursor}}
- timelineItems(first:100,after:$eventsAfter,itemTypes:[REVIEW_REQUESTED_EVENT,REVIEW_REQUEST_REMOVED_EVENT]){nodes{` + reviewEventFields + `} pageInfo{hasNextPage endCursor}}`
+ timelineItems(first:100,after:$eventsAfter,itemTypes:[REVIEW_REQUESTED_EVENT,REVIEW_REQUEST_REMOVED_EVENT,REVIEW_DISMISSED_EVENT]){nodes{` + reviewEventFields + `} pageInfo{hasNextPage endCursor}}`
 const pullRequestPageQuery = `query($owner:String!,$repository:String!,$after:String){viewer{databaseId} repository(owner:$owner,name:$repository){databaseId name nameWithOwner owner{login} pullRequests(first:100,after:$after,states:[OPEN,CLOSED,MERGED],orderBy:{field:CREATED_AT,direction:ASC}){nodes{` + pullRequestFields + ` ` + pullRequestRelations + `} pageInfo{hasNextPage endCursor}}}}`
 const pullRequestMoreQuery = `query($owner:String!,$repository:String!,$number:Int!,$labelsAfter:String,$assigneesAfter:String,$reviewsAfter:String,$requestsAfter:String,$eventsAfter:String){viewer{databaseId} repository(owner:$owner,name:$repository){databaseId name nameWithOwner owner{login} pullRequest(number:$number){id number ` + pullRequestRelationsMore + `}}}`
 

@@ -106,7 +106,7 @@ func main(){
 		t.Fatalf("offline query failed: %v %s", err, errout)
 	}
 	var data workspace.PullRequestDataset
-	if json.Unmarshal(out, &data) != nil || data.Status != "partial" || len(data.Items) != 1 || len(data.Items[0].Reviews) != 2 || len(data.Items[0].ReviewRequestEvents) != 1 || data.Items[0].ReviewRequestHistoryStatus != "collected" || data.Items[0].ClosingIssuesStatus != "not_collected" {
+	if json.Unmarshal(out, &data) != nil || data.Status != "partial" || data.SchemaVersion != 2 || len(data.Items) != 1 || len(data.Items[0].Reviews) != 2 || len(data.Items[0].ReviewRequestEvents) != 1 || data.Items[0].ReviewRequestHistoryStatus != "collected" || data.Items[0].ClosingIssuesStatus != "not_collected" {
 		t.Fatal("review evidence or partial status was lost")
 	}
 	var schemaDoc, value any
@@ -114,14 +114,43 @@ func main(){
 		t.Fatal("invalid schema or JSON")
 	}
 	compiler := jsonschema.NewCompiler()
-	if err = compiler.AddResource("https://reportgen.invalid/schema/pull-requests-dataset-v1.json", schemaDoc); err != nil {
+	if err = compiler.AddResource("https://reportgen.invalid/schema/pull-requests-dataset-v2.json", schemaDoc); err != nil {
 		t.Fatal(err)
 	}
-	schema, err := compiler.Compile("https://reportgen.invalid/schema/pull-requests-dataset-v1.json")
+	schema, err := compiler.Compile("https://reportgen.invalid/schema/pull-requests-dataset-v2.json")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err = schema.Validate(value); err != nil {
 		t.Fatal(err)
+	}
+	oldBytes, err := os.ReadFile("../pullrequests/dataset.v1.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var oldDoc any
+	if err := json.Unmarshal(oldBytes, &oldDoc); err != nil {
+		t.Fatal(err)
+	}
+	const oldURL = "https://reportgen.invalid/schema/pull-requests-dataset-v1.json"
+	if err := compiler.AddResource(oldURL, oldDoc); err != nil {
+		t.Fatal(err)
+	}
+	oldSchema, err := compiler.Compile(oldURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if oldSchema.Validate(value) == nil {
+		t.Fatal("version 2 output unexpectedly satisfies the closed version 1 contract")
+	}
+	oldValue := value.(map[string]any)
+	oldValue["schema_version"] = float64(1)
+	for _, item := range oldValue["items"].([]any) {
+		object := item.(map[string]any)
+		delete(object, "review_dismissal_events")
+		delete(object, "review_dismissal_history_status")
+	}
+	if err := oldSchema.Validate(oldValue); err != nil {
+		t.Fatalf("legacy version 1 contract invalid: %v", err)
 	}
 }
