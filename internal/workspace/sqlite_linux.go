@@ -24,6 +24,21 @@ type database struct {
 }
 
 func openDatabase(ctx context.Context, store *os.Root, readOnly bool, timeout time.Duration) (*database, error) {
+	return openBoundDatabase(ctx, store, readOnly, timeout, nil)
+}
+
+// identity binds a subsequent connection to the exact database inode that the
+// current VFS already validated, before the next connection can open it.
+func (d *database) identity() (*databaseIdentity, error) {
+	d.storage.mu.Lock()
+	defer d.storage.mu.Unlock()
+	if !d.storage.bound {
+		return nil, failure("DATABASE_ERROR")
+	}
+	return &databaseIdentity{dev: d.storage.dev, ino: d.storage.ino}, nil
+}
+
+func openBoundDatabase(ctx context.Context, store *os.Root, readOnly bool, timeout time.Duration, expected *databaseIdentity) (*database, error) {
 	dir, err := store.Open(".")
 	if err != nil {
 		return nil, failure("DATABASE_ERROR")
@@ -38,6 +53,9 @@ func openDatabase(ctx context.Context, store *os.Root, readOnly bool, timeout ti
 		}
 	}
 	storage := &confinedVFS{dir: dir, readOnly: readOnly}
+	if expected != nil {
+		storage.bound, storage.dev, storage.ino = true, expected.dev, expected.ino
+	}
 	name, fsys, err := vfs.Register(storage)
 	if err != nil {
 		dir.Close()
@@ -104,6 +122,10 @@ func recoverDatabase(ctx context.Context, store *os.Root, timeout time.Duration)
 func sqliteError(err error) error {
 	var sqliteErr *sqlite.Error
 	if errors.As(err, &sqliteErr) {
+		// SQLITE_READONLY_ROLLBACK means a hot journal needs recovery.
+		if sqliteErr.Code() == 776 {
+			return failure("DATABASE_RECOVERY_REQUIRED")
+		}
 		base := sqliteErr.Code() & 0xff
 		if base == 5 || base == 6 {
 			return failure("WORKSPACE_BUSY")

@@ -51,6 +51,7 @@ func startIssueSyncSessionMode(ctx context.Context, opts Options, repository str
 	}()
 	opts.ExpectedWorkspaceID = lease.workspaceID
 	opts.expectedStore = lease.storeIdentity
+	opts.expectedDatabase = lease.databaseIdentity
 	opts.expectedRepositoryID = lease.repositoryID
 	if _, err = recoverLockedIssueRuns(ctx, opts, lease, started); err != nil {
 		return nil, err

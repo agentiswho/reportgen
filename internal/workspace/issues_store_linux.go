@@ -46,6 +46,16 @@ func openIssueStore(ctx context.Context, opts Options, write bool) (*issueStore,
 	return openIssueStoreMode(ctx, opts, write, true)
 }
 func openIssueStoreMode(ctx context.Context, opts Options, write, allowRecovery bool) (_ *issueStore, err error) {
+	return openIssueStoreJournalMode(ctx, opts, write, allowRecovery, false)
+}
+
+// Sync may inspect a journal through SQLite's read-only VFS before opening a
+// writer. A hot journal still fails closed; only SQLite decides its state.
+func openSyncIssueStore(ctx context.Context, opts Options) (*issueStore, error) {
+	return openIssueStoreJournalMode(ctx, opts, false, false, true)
+}
+
+func openIssueStoreJournalMode(ctx context.Context, opts Options, write, allowRecovery, inspectJournal bool) (_ *issueStore, err error) {
 	s := &issueStore{}
 	defer func() {
 		if err != nil {
@@ -116,17 +126,20 @@ func openIssueStoreMode(ctx context.Context, opts Options, write, allowRecovery 
 		if e = recoverDatabase(ctx, s.store, s.timeout); e != nil {
 			return nil, e
 		}
-	} else if _, e = s.store.Lstat(databaseName + "-journal"); e == nil {
+	} else if _, e = s.store.Lstat(databaseName + "-journal"); e == nil && !inspectJournal {
 		return nil, failure("DATABASE_RECOVERY_REQUIRED")
-	} else if !errors.Is(e, os.ErrNotExist) {
+	} else if e != nil && !errors.Is(e, os.ErrNotExist) {
 		return nil, failure("DATABASE_ERROR")
 	}
-	s.db, e = openDatabase(ctx, s.store, !write, s.timeout)
+	s.db, e = openBoundDatabase(ctx, s.store, !write, s.timeout, opts.expectedDatabase)
 	if e != nil {
 		return nil, e
 	}
 	var app, version int
 	if e = s.db.db.QueryRowContext(ctx, "PRAGMA application_id").Scan(&app); e != nil || app != applicationID {
+		if e != nil {
+			return nil, sqliteError(e)
+		}
 		return nil, failure("DATABASE_ERROR")
 	}
 	if e = s.db.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); e != nil {

@@ -20,6 +20,7 @@ type issueSyncLease struct {
 	file                      *os.File
 	storeDir                  *os.File
 	storeIdentity             os.FileInfo
+	databaseIdentity          *databaseIdentity
 	workspaceID, repositoryID string
 	principalID, host         string
 	mu                        sync.Mutex
@@ -42,9 +43,8 @@ func (l *issueSyncLease) close() {
 }
 
 func acquireIssueSyncLease(ctx context.Context, opts Options, repository string) (_ *issueSyncLease, err error) {
-	// Do not recover a journal before checking the source principal. A pending
-	// journal must be handled through the separate authorized recovery path.
-	s, err := openIssueStoreMode(ctx, opts, false, false)
+	// The read-only VFS cannot recover a hot journal before principal checks.
+	s, err := openSyncIssueStore(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -73,6 +73,10 @@ func acquireIssueSyncLease(ctx context.Context, opts Options, repository string)
 	if !validIssueID(repositoryID) {
 		return nil, failure("DATABASE_ERROR")
 	}
+	databaseID, err := s.db.identity()
+	if err != nil {
+		return nil, err
+	}
 	f, err := openFileAt(s.store, ".sync-issues-"+repositoryID+".lock", unix.O_CREAT|unix.O_RDWR, 0o600, true)
 	if err != nil {
 		return nil, failure("PATH_NOT_ALLOWED")
@@ -94,7 +98,7 @@ func acquireIssueSyncLease(ctx context.Context, opts Options, repository string)
 		f.Close()
 		return nil, failure("WORKSPACE_ERROR")
 	}
-	lease := &issueSyncLease{file: f, storeDir: dir, storeIdentity: identity, workspaceID: s.id, repositoryID: repositoryID, principalID: principal, host: s.scope.Host}
+	lease := &issueSyncLease{file: f, storeDir: dir, storeIdentity: identity, databaseIdentity: databaseID, workspaceID: s.id, repositoryID: repositoryID, principalID: principal, host: s.scope.Host}
 	defer func() {
 		if err != nil {
 			lease.close()

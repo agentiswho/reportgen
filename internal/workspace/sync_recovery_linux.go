@@ -5,7 +5,6 @@ package workspace
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"os"
 	"time"
 
@@ -42,7 +41,9 @@ func recoverLockedIssueRuns(ctx context.Context, opts Options, lease *issueSyncL
 	// Verify the actual store and current source binding using the read-only
 	// VFS before opening any writable connection. Keep its directory descriptor
 	// pinned when switching to the writer so a path change cannot redirect it.
-	s, err := openIssueStoreMode(ctx, opts, false, false)
+	opts.expectedDatabase = lease.databaseIdentity
+	opts.expectedStore = lease.storeIdentity
+	s, err := openSyncIssueStore(ctx, opts)
 	if err != nil {
 		return 0, err
 	}
@@ -62,16 +63,15 @@ func recoverLockedIssueRuns(ctx context.Context, opts Options, lease *issueSyncL
 	defer readDB.Close()
 	defer readConn.Close()
 	defer readConn.ExecContext(context.Background(), "ROLLBACK")
+	dbIdentity, err := readDB.identity()
+	if err != nil {
+		return 0, err
+	}
 	// Retain the read transaction while obtaining the writer's reserved lock.
 	// This blocks hot-journal replay and concurrent binding changes until the
 	// writer owns the lock; preflight and the writer share the pinned store.
 	s.db = nil
-	if _, err = s.store.Lstat(databaseName + "-journal"); err == nil {
-		return 0, failure("DATABASE_RECOVERY_REQUIRED")
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return 0, failure("DATABASE_ERROR")
-	}
-	s.db, err = openDatabase(ctx, s.store, false, s.timeout)
+	s.db, err = openBoundDatabase(ctx, s.store, false, s.timeout, dbIdentity)
 	if err != nil {
 		return 0, err
 	}

@@ -5,8 +5,6 @@ package workspace
 import (
 	"context"
 	"database/sql"
-	"errors"
-	"os"
 
 	"github.com/agentiswho/reportgen/internal/issues"
 )
@@ -17,7 +15,7 @@ import (
 // binding is checked again inside the returned transaction. The caller owns
 // both the transaction and the store and must roll back on every failure.
 func openVerifiedIssueSyncWrite(ctx context.Context, opts Options) (_ *issueStore, _ *sql.Tx, err error) {
-	s, err := openIssueStoreMode(ctx, opts, false, false)
+	s, err := openSyncIssueStore(ctx, opts)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -43,13 +41,12 @@ func openVerifiedIssueSyncWrite(ctx context.Context, opts Options) (_ *issueStor
 	if err = verifyExpectedSyncRepository(ctx, s, conn, opts.expectedRepositoryID); err != nil {
 		return nil, nil, err
 	}
-	s.db = nil
-	if _, err = s.store.Lstat(databaseName + "-journal"); err == nil {
-		return nil, nil, failure("DATABASE_RECOVERY_REQUIRED")
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, nil, failure("DATABASE_ERROR")
+	identity, err := readDB.identity()
+	if err != nil {
+		return nil, nil, err
 	}
-	s.db, err = openDatabase(ctx, s.store, false, s.timeout)
+	s.db = nil
+	s.db, err = openBoundDatabase(ctx, s.store, false, s.timeout, identity)
 	if err != nil {
 		return nil, nil, err
 	}

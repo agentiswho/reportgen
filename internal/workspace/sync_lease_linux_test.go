@@ -181,8 +181,20 @@ func TestReadOnlyLeaseDatabaseDoesNotRecoverHotJournal(t *testing.T) {
 	readOnly, openErr := openDatabase(ctx, root, true, time.Second)
 	if openErr == nil {
 		var count int
-		_ = readOnly.db.QueryRowContext(ctx, `SELECT count(*) FROM sample`).Scan(&count)
+		openErr = readOnly.db.QueryRowContext(ctx, `SELECT count(*) FROM sample`).Scan(&count)
 		_ = readOnly.Close()
+	}
+	if openErr == nil {
+		t.Fatal("read-only VFS exposed a hot database")
+	}
+	for _, principal := range []string{"100", "101"} {
+		opts := Options{Path: dir, Principal: &Principal{Host: "github.com", ID: principal}}
+		if lease, err := acquireIssueSyncLease(ctx, opts, "app"); Code(err) != "DATABASE_RECOVERY_REQUIRED" {
+			if lease != nil {
+				lease.close()
+			}
+			t.Fatal("hot journal did not block sync", err)
+		}
 	}
 	afterDB, err := os.ReadFile(database)
 	if err != nil || !bytes.Equal(beforeDB, afterDB) {

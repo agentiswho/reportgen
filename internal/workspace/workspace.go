@@ -27,6 +27,8 @@ const applicationID = 1380405319
 // currently has no verified principal provider and leaves it unavailable.
 type Principal struct{ Host, ID string }
 
+type databaseIdentity struct{ dev, ino uint64 }
+
 type Options struct {
 	Path                   string
 	Owner, OwnerType, Host string
@@ -35,6 +37,7 @@ type Options struct {
 	Principal              *Principal
 	ExpectedWorkspaceID    string
 	expectedStore          os.FileInfo
+	expectedDatabase       *databaseIdentity
 	expectedRepositoryID   string
 	afterStage             func() error
 }
