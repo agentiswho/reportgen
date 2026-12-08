@@ -121,6 +121,10 @@ func Execute(ctx context.Context, args []string, out, errout io.Writer) int {
 		logger.Error("operation canceled", "code", "CANCELED")
 		return 130
 	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		logger.Error("operation deadline exceeded", "code", "DEADLINE_EXCEEDED")
+		return 1
+	}
 	var invalid configError
 	if errors.As(err, &invalid) {
 		logger.Error("configuration is invalid", "code", "CONFIG_INVALID")

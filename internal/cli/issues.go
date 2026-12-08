@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"time"
@@ -100,6 +101,9 @@ func collectCommand(format *string) *cobra.Command {
 func collectCatalog(cmd *cobra.Command, opts workspace.Options, repo string, kind github.CatalogKind, format string) error {
 	settings, err := workspace.CatalogCollectionSettings(cmd.Context(), opts, repo)
 	if err != nil {
+		if canceled := catalogContextFailure(cmd.Context(), err); canceled != nil {
+			return canceled
+		}
 		return workspaceError{err}
 	}
 	client, err := github.New(github.Config{Host: settings.Scope.Host, Owner: settings.Scope.Owner, Include: []string{settings.Scope.Repository}})
@@ -109,15 +113,24 @@ func collectCatalog(cmd *cobra.Command, opts workspace.Options, repo string, kin
 	opts.ExpectedWorkspaceID = settings.WorkspaceID
 	health, err := client.Check(cmd.Context())
 	if err != nil {
+		if canceled := catalogContextFailure(cmd.Context(), err); canceled != nil {
+			return canceled
+		}
 		return collectionError{githubCode(err)}
 	}
 	opts.Principal = &workspace.Principal{Host: settings.Scope.Host, ID: health.PrincipalID}
 	settings, err = workspace.CatalogCollectionSettings(cmd.Context(), opts, repo)
 	if err != nil {
+		if canceled := catalogContextFailure(cmd.Context(), err); canceled != nil {
+			return canceled
+		}
 		return workspaceError{err}
 	}
 	snapshot, err := catalogs.Collect(cmd.Context(), client, settings.Scope, health.PrincipalID, kind)
 	if err != nil {
+		if canceled := catalogContextFailure(cmd.Context(), err); canceled != nil {
+			return canceled
+		}
 		var sourceErr *catalogs.Error
 		if errors.As(err, &sourceErr) {
 			return collectionError{sourceErr.Code}
@@ -126,6 +139,11 @@ func collectCatalog(cmd *cobra.Command, opts workspace.Options, repo string, kin
 	}
 	result, err := workspace.SaveCatalog(cmd.Context(), opts, settings.Scope, snapshot, time.Now().UTC())
 	if err != nil {
+		// SaveCatalog resolves cancellation at its commit decision boundary.
+		// Do not replace a real commit error merely because ctx expired later.
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
 		return workspaceError{err}
 	}
 	if err = writeIssueResult(cmd, format, result); err != nil {
@@ -133,6 +151,16 @@ func collectCatalog(cmd *cobra.Command, opts workspace.Options, repo string, kin
 	}
 	// Changes between pages mean the observation cannot prove completeness.
 	return partialCollectionError{}
+}
+
+func catalogContextFailure(ctx context.Context, err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	if contextErr := ctx.Err(); contextErr != nil {
+		return contextErr
+	}
+	return nil
 }
 func collectRepositories(cmd *cobra.Command, opts workspace.Options, dryRun bool, format string) error {
 	settings, err := workspace.RepositoryCollectionSettings(cmd.Context(), opts, dryRun)
