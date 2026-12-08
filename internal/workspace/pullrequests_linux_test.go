@@ -275,7 +275,7 @@ func TestDismissalEvidencePersistsAndLegacyIsExplicit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.db.ExecContext(ctx, "UPDATE pr_snapshot_items SET data=? WHERE snapshot_id=?", string(oldData), old.SnapshotID); err != nil {
+	if _, err := db.db.ExecContext(ctx, "UPDATE pr_snapshot_items SET data=?,dismissal_storage='inline' WHERE snapshot_id=?", string(oldData), old.SnapshotID); err != nil {
 		t.Fatal(err)
 	}
 	db.Close()
@@ -306,6 +306,208 @@ func TestDismissalEvidencePersistsAndLegacyIsExplicit(t *testing.T) {
 	}
 }
 
+func TestDismissalMigrationPreservesInlineHistory(t *testing.T) {
+	cleanConfigEnvironment(t)
+	ctx := context.Background()
+	dir := privateDir(t)
+	full := migrations
+	migrations = append([]migration(nil), full[:5]...)
+	_, err := Initialize(ctx, Options{Path: dir, Owner: "example", OwnerType: "organization", Repositories: []string{"app"}, Principal: &Principal{Host: "github.com", ID: "100"}})
+	migrations = full
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(filepath.Join(dir, ".reportgen", "store"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := openDatabase(ctx, root, false, time.Second)
+	if err != nil {
+		root.Close()
+		t.Fatal(err)
+	}
+	old := pullRequestSnapshot("APPROVED").PullRequests[0]
+	old.Labels, old.Assignees, old.Reviews = []issues.Label{}, []issues.Assignee{}, []pullrequests.Review{}
+	old.ReviewRequests, old.ReviewRequestEvents = []pullrequests.ReviewRequest{}, []pullrequests.ReviewRequestEvent{}
+	old.ReviewDismissalHistoryStatus = "collected"
+	old.ReviewDismissalEvents = []pullrequests.ReviewDismissalEvent{{ID: "dismissal-event:legacy", CreatedAt: "2026-01-02T03:00:00Z", PreviousReviewState: "APPROVED"}}
+	data, err := json.Marshal(old)
+	if err != nil {
+		db.Close()
+		root.Close()
+		t.Fatal(err)
+	}
+	snapshot := "0123456789abcdef0123456789abcdef"
+	for _, operation := range []struct {
+		q    string
+		args []any
+	}{
+		{"INSERT INTO issue_repositories(id,owner,name) VALUES(?,?,?)", []any{"101", "example", "app"}},
+		{"INSERT INTO pr_entities(id,repository_id,number) VALUES(?,?,?)", []any{old.ID, "101", 10}},
+		{"INSERT INTO pr_snapshots(id,repository_id,owner,repository_name,content_digest,created_at) VALUES(?,?,?,?,?,?)", []any{snapshot, "101", "example", "app", []byte("old-digest"), "2026-01-03T00:00:00Z"}},
+		{"INSERT INTO pr_observations(snapshot_id,observed_at) VALUES(?,?)", []any{snapshot, "2026-01-03T00:00:00Z"}},
+		{"INSERT INTO pr_snapshot_items(snapshot_id,pr_id,number,data) VALUES(?,?,?,?)", []any{snapshot, old.ID, 10, string(data)}},
+	} {
+		if _, err = db.db.ExecContext(ctx, operation.q, operation.args...); err != nil {
+			db.Close()
+			root.Close()
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+	root.Close()
+	if _, err = Upgrade(ctx, Options{Path: dir}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := QueryPullRequests(ctx, Options{Path: dir}, "app", snapshot, 10)
+	if err != nil || len(got.Items) != 1 || got.Items[0].ReviewDismissalHistoryStatus != "collected" || len(got.Items[0].ReviewDismissalEvents) != 1 || got.Items[0].ReviewDismissalEvents[0].ID != "dismissal-event:legacy" {
+		t.Fatal("inline dismissal evidence lost during migration", err)
+	}
+	newSnapshot := pullRequestSnapshot("APPROVED")
+	newSnapshot.PullRequests[0].ID, newSnapshot.PullRequests[0].Number = "pr:PR_second", 11
+	newSnapshot.PullRequests[0].ReviewDismissalHistoryStatus = "collected"
+	newSnapshot.PullRequests[0].ReviewDismissalEvents = old.ReviewDismissalEvents
+	_, err = SavePullRequests(ctx, Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}, newSnapshot, time.Now())
+	if Code(err) != "SOURCE_INCONSISTENT" {
+		t.Fatal("legacy event identity was reassigned", err)
+	}
+}
+
+func TestDismissalMigrationRollsBackInvalidInlineCore(t *testing.T) {
+	for _, value := range []string{`{`, strings.Repeat("x", (1<<20)+1)} {
+		db, err := sql.Open("sqlite", ":memory:")
+		if err != nil {
+			t.Fatal(err)
+		}
+		db.SetMaxOpenConns(1)
+		ctx := context.Background()
+		for _, statement := range []string{
+			`CREATE TABLE pr_entities(id TEXT PRIMARY KEY)`,
+			`CREATE TABLE pr_snapshot_items(snapshot_id TEXT, pr_id TEXT, number INTEGER, data TEXT, PRIMARY KEY(snapshot_id,pr_id))`,
+			`PRAGMA user_version=5`,
+		} {
+			if _, err = db.ExecContext(ctx, statement); err != nil {
+				db.Close()
+				t.Fatal(err)
+			}
+		}
+		if _, err = db.ExecContext(ctx, `INSERT INTO pr_snapshot_items VALUES(?,?,?,?)`, "snapshot", "pr:old", 1, value); err != nil {
+			db.Close()
+			t.Fatal(err)
+		}
+		if err = migrate(ctx, db, migrations); Code(err) != "MIGRATION_FAILED" {
+			db.Close()
+			t.Fatal("invalid core did not stop migration", err)
+		}
+		var version, tables int
+		if err = db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+			db.Close()
+			t.Fatal(err)
+		}
+		if err = db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='pr_dismissal_events'`).Scan(&tables); err != nil {
+			db.Close()
+			t.Fatal(err)
+		}
+		var stored string
+		if err = db.QueryRowContext(ctx, `SELECT data FROM pr_snapshot_items`).Scan(&stored); err != nil {
+			db.Close()
+			t.Fatal(err)
+		}
+		db.Close()
+		if version != 5 || tables != 0 || stored != value {
+			t.Fatal("failed migration changed old data")
+		}
+	}
+}
+
+func TestDismissalRelationsRejectCorruptStorage(t *testing.T) {
+	for _, kind := range []string{"inline with relations", "missing inline fields", "orphan", "wrong owner", "oversized time", "invalid review id", "invalid state"} {
+		t.Run(kind, func(t *testing.T) {
+			cleanConfigEnvironment(t)
+			ctx := context.Background()
+			dir := privateDir(t)
+			if _, err := Initialize(ctx, Options{Path: dir, Owner: "example", OwnerType: "organization", Repositories: []string{"app"}}); err != nil {
+				t.Fatal(err)
+			}
+			opts := Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}
+			snapshot := pullRequestSnapshot("APPROVED")
+			snapshot.PullRequests[0].ReviewDismissalHistoryStatus = "collected"
+			snapshot.PullRequests[0].ReviewDismissalEvents = []pullrequests.ReviewDismissalEvent{{ID: "dismissal-event:one", CreatedAt: "2026-01-02T03:00:00Z", PreviousReviewState: "APPROVED"}}
+			info, err := SavePullRequests(ctx, opts, snapshot, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			root, err := os.OpenRoot(filepath.Join(dir, ".reportgen", "store"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			db, err := openDatabase(ctx, root, false, time.Second)
+			if err != nil {
+				root.Close()
+				t.Fatal(err)
+			}
+			if _, err = db.db.ExecContext(ctx, "PRAGMA foreign_keys=OFF"); err != nil {
+				t.Fatal(err)
+			}
+			var statement string
+			switch kind {
+			case "inline with relations":
+				statement = `UPDATE pr_snapshot_items SET dismissal_storage='inline'`
+			case "missing inline fields":
+				statement = `UPDATE pr_snapshot_items SET data=json_remove(data,'$.review_dismissal_events','$.review_dismissal_history_status')`
+			case "orphan":
+				statement = `DELETE FROM pr_dismissal_events`
+			case "wrong owner":
+				statement = `UPDATE pr_dismissal_events SET pr_id='pr:wrong'`
+			case "oversized time":
+				statement = `UPDATE pr_snapshot_dismissal_events SET created_at=printf('%02000000d',1)`
+			case "invalid review id":
+				statement = `UPDATE pr_snapshot_dismissal_events SET review_id=zeroblob(4)`
+			case "invalid state":
+				statement = `UPDATE pr_snapshot_dismissal_events SET previous_review_state='BAD'`
+			}
+			_, err = db.db.ExecContext(ctx, statement)
+			db.Close()
+			root.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := QueryPullRequests(ctx, Options{Path: dir}, "app", info.SnapshotID, 10); Code(err) != "DATABASE_ERROR" || len(got.Items) != 0 {
+				t.Fatal("corruption was accepted", err)
+			}
+		})
+	}
+}
+
+func TestDismissalIdentityConflictRollsBackSnapshot(t *testing.T) {
+	cleanConfigEnvironment(t)
+	ctx := context.Background()
+	dir := privateDir(t)
+	if _, err := Initialize(ctx, Options{Path: dir, Owner: "example", OwnerType: "organization", Repositories: []string{"app"}}); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}
+	snapshot := pullRequestSnapshot("APPROVED")
+	first := &snapshot.PullRequests[0]
+	first.ReviewDismissalHistoryStatus = "collected"
+	first.ReviewDismissalEvents = []pullrequests.ReviewDismissalEvent{{ID: "dismissal-event:shared", CreatedAt: "2026-01-02T03:00:00Z", PreviousReviewState: "APPROVED"}}
+	old, err := SavePullRequests(ctx, opts, snapshot, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := *first
+	second.ID, second.Number = "pr:PR_second", 11
+	second.Reviews = []pullrequests.Review{}
+	snapshot.PullRequests = []pullrequests.PullRequest{second}
+	if _, err = SavePullRequests(ctx, opts, snapshot, time.Now()); Code(err) != "SOURCE_INCONSISTENT" {
+		t.Fatal("conflicting identity was accepted", err)
+	}
+	got, err := QueryPullRequests(ctx, Options{Path: dir}, "app", "", 10)
+	if err != nil || got.SnapshotID != old.SnapshotID || len(got.Items) != 1 {
+		t.Fatal("failed save changed the visible snapshot", err)
+	}
+}
+
 func TestPullRequestCoreSizeBoundaryAndAtomicSave(t *testing.T) {
 	core := `{"id":"pr:PR_node","number":10}`
 	atLimit := core + strings.Repeat(" ", (1<<20)-len(core))
@@ -331,12 +533,17 @@ func TestPullRequestCoreSizeBoundaryAndAtomicSave(t *testing.T) {
 	for i := 0; i < 5000; i++ {
 		large.PullRequests[0].ReviewDismissalEvents = append(large.PullRequests[0].ReviewDismissalEvents, pullrequests.ReviewDismissalEvent{ID: fmt.Sprintf("dismissal-event:%05d%s", i, strings.Repeat("x", 200)), CreatedAt: "2026-01-02T03:00:00Z", PreviousReviewState: "APPROVED"})
 	}
-	if _, err := SavePullRequests(ctx, opts, large, time.Now()); Code(err) != "SOURCE_LIMIT" {
-		t.Fatalf("oversized new core: %v", err)
+	newSnapshot, err := SavePullRequests(ctx, opts, large, time.Now())
+	if err != nil {
+		t.Fatalf("large dismissal history rejected: %v", err)
 	}
-	got, err := QueryPullRequests(ctx, Options{Path: dir}, "app", "", 10)
-	if err != nil || got.SnapshotID != old.SnapshotID || len(got.Items) != 1 {
-		t.Fatal("failed save changed the prior snapshot")
+	got, err := QueryPullRequests(ctx, Options{Path: dir}, "app", newSnapshot.SnapshotID, 10)
+	if err != nil || len(got.Items) != 1 || len(got.Items[0].ReviewDismissalEvents) != 5000 || got.Items[0].ReviewDismissalEvents[4999].ID != large.PullRequests[0].ReviewDismissalEvents[4999].ID {
+		t.Fatal("large dismissal history not retained", err)
+	}
+	prior, err := QueryPullRequests(ctx, Options{Path: dir}, "app", old.SnapshotID, 10)
+	if err != nil || prior.SnapshotID != old.SnapshotID || len(prior.Items) != 1 || len(prior.Items[0].ReviewDismissalEvents) != 0 {
+		t.Fatal("new save changed the prior snapshot", err)
 	}
 }
 

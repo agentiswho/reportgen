@@ -42,3 +42,54 @@ func reviewRequestEventMigration() migration {
 		return nil
 	}}
 }
+
+func reviewDismissalEventMigration() migration {
+	return migration{version: 6, apply: func(ctx context.Context, tx *sql.Tx) error {
+		for _, statement := range []string{
+			`ALTER TABLE pr_snapshot_items ADD COLUMN dismissal_storage TEXT NOT NULL DEFAULT 'inline' CHECK(dismissal_storage IN ('inline','relations'))`,
+			`CREATE TABLE pr_dismissal_events (id TEXT PRIMARY KEY, pr_id TEXT NOT NULL REFERENCES pr_entities(id))`,
+			`CREATE TABLE pr_snapshot_dismissal_events (snapshot_id TEXT NOT NULL, pr_id TEXT NOT NULL, event_id TEXT NOT NULL REFERENCES pr_dismissal_events(id), created_at TEXT NOT NULL, previous_review_state TEXT NOT NULL, review_id TEXT, PRIMARY KEY(snapshot_id,pr_id,event_id), FOREIGN KEY(snapshot_id,pr_id) REFERENCES pr_snapshot_items(snapshot_id,pr_id))`,
+		} {
+			if _, err := tx.ExecContext(ctx, statement); err != nil {
+				return err
+			}
+		}
+		// Index IDs in older inline histories before new snapshots can claim
+		// them. The migration and all inserts share the same transaction.
+		rows, err := tx.QueryContext(ctx, `SELECT CASE WHEN typeof(pr_id)='text' AND length(CAST(pr_id AS BLOB))<=259 THEN pr_id END, number, CASE WHEN typeof(data)='text' AND length(CAST(data AS BLOB))<=1048576 THEN data END FROM pr_snapshot_items`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, data sql.NullString
+			var number int
+			if err := rows.Scan(&id, &number, &data); err != nil {
+				return err
+			}
+			if !id.Valid || !data.Valid {
+				return failure("DATABASE_ERROR")
+			}
+			item, err := decodePullRequestCore(data.String, id.String, number)
+			if err != nil {
+				return err
+			}
+			for _, event := range item.ReviewDismissalEvents {
+				if _, err = tx.ExecContext(ctx, "INSERT INTO pr_dismissal_events(id,pr_id) VALUES(?,?) ON CONFLICT(id) DO NOTHING", event.ID, item.ID); err != nil {
+					return err
+				}
+				var owner string
+				if err = tx.QueryRowContext(ctx, "SELECT pr_id FROM pr_dismissal_events WHERE id=?", event.ID).Scan(&owner); err != nil {
+					return err
+				}
+				if owner != item.ID {
+					return failure("DATABASE_ERROR")
+				}
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		return nil
+	}}
+}

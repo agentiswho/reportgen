@@ -106,6 +106,7 @@ func savePullRequest(ctx context.Context, tx *sql.Tx, snapshot, repo string, ite
 	core.Reviews = []pullrequests.Review{}
 	core.ReviewRequests = []pullrequests.ReviewRequest{}
 	core.ReviewRequestEvents = []pullrequests.ReviewRequestEvent{}
+	core.ReviewDismissalEvents = []pullrequests.ReviewDismissalEvent{}
 	data, err := json.Marshal(core)
 	if err != nil {
 		return failure("SOURCE_INVALID")
@@ -113,8 +114,23 @@ func savePullRequest(ctx context.Context, tx *sql.Tx, snapshot, repo string, ite
 	if len(data) > 1<<20 {
 		return failure("SOURCE_LIMIT")
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO pr_snapshot_items(snapshot_id,pr_id,number,data) VALUES(?,?,?,?)", snapshot, item.ID, item.Number, string(data)); err != nil {
+	if _, err = tx.ExecContext(ctx, "INSERT INTO pr_snapshot_items(snapshot_id,pr_id,number,data,dismissal_storage) VALUES(?,?,?,?,?)", snapshot, item.ID, item.Number, string(data), "relations"); err != nil {
 		return sqliteError(err)
+	}
+	for _, event := range item.ReviewDismissalEvents {
+		if _, err = tx.ExecContext(ctx, "INSERT INTO pr_dismissal_events(id,pr_id) VALUES(?,?) ON CONFLICT(id) DO NOTHING", event.ID, item.ID); err != nil {
+			return sqliteError(err)
+		}
+		var owner string
+		if err = tx.QueryRowContext(ctx, "SELECT pr_id FROM pr_dismissal_events WHERE id=?", event.ID).Scan(&owner); err != nil {
+			return sqliteError(err)
+		}
+		if owner != item.ID {
+			return failure("SOURCE_INCONSISTENT")
+		}
+		if _, err = tx.ExecContext(ctx, "INSERT INTO pr_snapshot_dismissal_events(snapshot_id,pr_id,event_id,created_at,previous_review_state,review_id) VALUES(?,?,?,?,?,?)", snapshot, item.ID, event.ID, event.CreatedAt, event.PreviousReviewState, event.ReviewID); err != nil {
+			return sqliteError(err)
+		}
 	}
 	for _, label := range item.Labels {
 		if _, err = tx.ExecContext(ctx, "INSERT INTO issue_labels(id) VALUES(?) ON CONFLICT DO NOTHING", label.ID); err != nil {
@@ -234,14 +250,16 @@ func QueryPullRequests(ctx context.Context, opts Options, repo, snapshot string,
 	if err != nil {
 		return PullRequestDataset{}, sqliteError(err)
 	}
-	rows, err := s.db.db.QueryContext(ctx, "SELECT pr_id,number,data FROM pr_snapshot_items WHERE snapshot_id=? ORDER BY number LIMIT ?", out.SnapshotID, limit+1)
+	rows, err := s.db.db.QueryContext(ctx, "SELECT pr_id,number,data,dismissal_storage FROM pr_snapshot_items WHERE snapshot_id=? ORDER BY number LIMIT ?", out.SnapshotID, limit+1)
 	if err != nil {
 		return PullRequestDataset{}, sqliteError(err)
 	}
+	var dismissalRelations []bool
+	totalDismissalBytes := 0
 	for rows.Next() {
-		var id, data string
+		var id, data, dismissalStorage string
 		var number int
-		if err = rows.Scan(&id, &number, &data); err != nil {
+		if err = rows.Scan(&id, &number, &data, &dismissalStorage); err != nil {
 			rows.Close()
 			return PullRequestDataset{}, sqliteError(err)
 		}
@@ -250,6 +268,28 @@ func QueryPullRequests(ctx context.Context, opts Options, repo, snapshot string,
 			rows.Close()
 			return PullRequestDataset{}, err
 		}
+		if dismissalStorage != "inline" && dismissalStorage != "relations" || dismissalStorage == "relations" && len(item.ReviewDismissalEvents) != 0 {
+			rows.Close()
+			return PullRequestDataset{}, failure("DATABASE_ERROR")
+		}
+		if dismissalStorage == "relations" {
+			var fields map[string]json.RawMessage
+			if json.Unmarshal([]byte(data), &fields) != nil || fields["review_dismissal_events"] == nil || fields["review_dismissal_history_status"] == nil {
+				rows.Close()
+				return PullRequestDataset{}, failure("DATABASE_ERROR")
+			}
+		}
+		for _, event := range item.ReviewDismissalEvents {
+			totalDismissalBytes += len(event.ID) + len(event.CreatedAt) + len(event.PreviousReviewState) + len(item.ID)
+			if event.ReviewID != nil {
+				totalDismissalBytes += len(*event.ReviewID)
+			}
+			if totalDismissalBytes > 128<<20 {
+				rows.Close()
+				return PullRequestDataset{}, failure("DATABASE_ERROR")
+			}
+		}
+		dismissalRelations = append(dismissalRelations, dismissalStorage == "relations")
 		if item.ReviewRequestHistoryStatus == "" {
 			item.ReviewRequestHistoryStatus = "not_collected"
 			item.ReviewRequestEvents = []pullrequests.ReviewRequestEvent{}
@@ -267,6 +307,60 @@ func QueryPullRequests(ctx context.Context, opts Options, repo, snapshot string,
 	}
 	for index := range out.Items {
 		item := &out.Items[index]
+		if !dismissalRelations[index] {
+			var exists bool
+			if e := s.db.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pr_snapshot_dismissal_events WHERE snapshot_id=? AND pr_id=?)", out.SnapshotID, item.ID).Scan(&exists); e != nil {
+				return PullRequestDataset{}, sqliteError(e)
+			}
+			if exists {
+				return PullRequestDataset{}, failure("DATABASE_ERROR")
+			}
+		}
+		if dismissalRelations[index] {
+			dismissals, e := s.db.db.QueryContext(ctx, `SELECT
+				CASE WHEN typeof(e.event_id)='text' AND length(CAST(e.event_id AS BLOB))<=272 THEN e.event_id END,
+				CASE WHEN typeof(e.created_at)='text' AND length(CAST(e.created_at AS BLOB))<=64 THEN e.created_at END,
+				CASE WHEN typeof(e.previous_review_state)='text' AND length(CAST(e.previous_review_state AS BLOB))<=32 THEN e.previous_review_state END,
+				CASE WHEN typeof(e.review_id)='text' AND length(CAST(e.review_id AS BLOB))<=263 THEN e.review_id END,
+				CASE WHEN e.review_id IS NULL OR (typeof(e.review_id)='text' AND length(CAST(e.review_id AS BLOB))<=263) THEN 1 ELSE 0 END,
+				CASE WHEN typeof(d.pr_id)='text' AND length(CAST(d.pr_id AS BLOB))<=259 THEN d.pr_id END
+				FROM pr_snapshot_dismissal_events e LEFT JOIN pr_dismissal_events d ON d.id=e.event_id
+				WHERE e.snapshot_id=? AND e.pr_id=? ORDER BY e.event_id LIMIT 10001`, out.SnapshotID, item.ID)
+			if e != nil {
+				return PullRequestDataset{}, sqliteError(e)
+			}
+			for dismissals.Next() {
+				var event pullrequests.ReviewDismissalEvent
+				var id, created, state, review, owner sql.NullString
+				var reviewValid bool
+				if e = dismissals.Scan(&id, &created, &state, &review, &reviewValid, &owner); e != nil {
+					dismissals.Close()
+					return PullRequestDataset{}, sqliteError(e)
+				}
+				if !id.Valid || !created.Valid || !state.Valid || !reviewValid || !owner.Valid || owner.String != item.ID {
+					dismissals.Close()
+					return PullRequestDataset{}, failure("DATABASE_ERROR")
+				}
+				event.ID, event.CreatedAt, event.PreviousReviewState = id.String, created.String, state.String
+				if review.Valid {
+					event.ReviewID = &review.String
+				}
+				totalDismissalBytes += len(id.String) + len(created.String) + len(state.String) + len(review.String) + len(owner.String)
+				if totalDismissalBytes > 128<<20 || len(item.ReviewDismissalEvents) >= 10000 {
+					dismissals.Close()
+					return PullRequestDataset{}, failure("DATABASE_ERROR")
+				}
+				item.ReviewDismissalEvents = append(item.ReviewDismissalEvents, event)
+			}
+			e = dismissals.Err()
+			dismissals.Close()
+			if e != nil {
+				return PullRequestDataset{}, sqliteError(e)
+			}
+			if item.ReviewDismissalHistoryStatus == "not_collected" && len(item.ReviewDismissalEvents) != 0 || !validStoredDismissalEvents(*item) {
+				return PullRequestDataset{}, failure("DATABASE_ERROR")
+			}
+		}
 		labels, e := s.db.db.QueryContext(ctx, "SELECT label_id,name,color FROM pr_snapshot_labels WHERE snapshot_id=? AND pr_id=? ORDER BY label_id", out.SnapshotID, item.ID)
 		if e != nil {
 			return PullRequestDataset{}, sqliteError(e)
@@ -386,71 +480,4 @@ func QueryPullRequests(ctx context.Context, opts Options, repo, snapshot string,
 	}
 	out.Returned = len(out.Items)
 	return out, nil
-}
-
-// decodePullRequestCore retains the existing reader bound, including for old snapshots.
-func decodePullRequestCore(data, id string, number int) (pullrequests.PullRequest, error) {
-	var item pullrequests.PullRequest
-	if len(data) > 1<<20 || json.Unmarshal([]byte(data), &item) != nil || item.ID != id || item.Number != number {
-		return pullrequests.PullRequest{}, failure("DATABASE_ERROR")
-	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal([]byte(data), &fields) != nil {
-		return pullrequests.PullRequest{}, failure("DATABASE_ERROR")
-	}
-	_, hasEvents := fields["review_dismissal_events"]
-	_, hasStatus := fields["review_dismissal_history_status"]
-	if !hasEvents && !hasStatus {
-		item.ReviewDismissalEvents = []pullrequests.ReviewDismissalEvent{}
-		item.ReviewDismissalHistoryStatus = "not_collected"
-	} else if !hasEvents || !hasStatus || item.ReviewDismissalEvents == nil || item.ReviewDismissalHistoryStatus != "collected" && item.ReviewDismissalHistoryStatus != "not_collected" || item.ReviewDismissalHistoryStatus == "not_collected" && len(item.ReviewDismissalEvents) != 0 {
-		return pullrequests.PullRequest{}, failure("DATABASE_ERROR")
-	}
-	if hasEvents {
-		var events []map[string]json.RawMessage
-		if json.Unmarshal(fields["review_dismissal_events"], &events) != nil {
-			return pullrequests.PullRequest{}, failure("DATABASE_ERROR")
-		}
-		for _, event := range events {
-			for _, key := range []string{"id", "created_at", "previous_review_state", "review_id"} {
-				if _, ok := event[key]; !ok {
-					return pullrequests.PullRequest{}, failure("DATABASE_ERROR")
-				}
-			}
-		}
-	}
-	if !validStoredDismissalEvents(item) {
-		return pullrequests.PullRequest{}, failure("DATABASE_ERROR")
-	}
-	return item, nil
-}
-
-func validStoredDismissalEvents(item pullrequests.PullRequest) bool {
-	if len(item.ReviewDismissalEvents) > 10000 {
-		return false
-	}
-	if len(item.ReviewDismissalEvents) == 0 {
-		return true
-	}
-	if !validIssueTime(item.CreatedAt) {
-		return false
-	}
-	created, _ := time.Parse(time.RFC3339Nano, item.CreatedAt)
-	seen := make(map[string]bool, len(item.ReviewDismissalEvents))
-	for _, event := range item.ReviewDismissalEvents {
-		if !validOpaqueID(event.ID, "dismissal-event:") || seen[event.ID] || !validIssueTime(event.CreatedAt) || event.ReviewID != nil && !validOpaqueID(*event.ReviewID, "review:") {
-			return false
-		}
-		switch event.PreviousReviewState {
-		case "PENDING", "COMMENTED", "APPROVED", "CHANGES_REQUESTED", "DISMISSED":
-		default:
-			return false
-		}
-		eventTime, _ := time.Parse(time.RFC3339Nano, event.CreatedAt)
-		if eventTime.Before(created) {
-			return false
-		}
-		seen[event.ID] = true
-	}
-	return true
 }
