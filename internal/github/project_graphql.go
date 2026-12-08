@@ -13,7 +13,7 @@ import (
 const projectSchemaSelection = `viewer{databaseId} OWNER(login:$owner){projectV2(number:$number){
  id number title shortDescription url closed createdAt updatedAt
  owner{__typename ... on Organization{login} ... on User{login}}
- fields(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{__typename
+ fields(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{__typename COMMON
  ... on ProjectV2Field{id name dataType createdAt updatedAt}
  ... on ProjectV2SingleSelectField{id name dataType createdAt updatedAt options{id name color description}}
  ... on ProjectV2IterationField{id name dataType createdAt updatedAt configuration{duration startDay iterations{id title startDate duration} completedIterations{id title startDate duration}}}
@@ -45,7 +45,15 @@ func (c *Client) ProjectSchemaGraphQL(ctx context.Context, req ProjectSchemaRequ
 	if c.config.OwnerType == "user" {
 		root = "user"
 	}
-	query := `query($owner:String!,$number:Int!,$after:String){` + strings.Replace(projectSchemaSelection, "OWNER", root, 1) + `}`
+	selection := strings.Replace(projectSchemaSelection, "OWNER", root, 1)
+	// The public GitHub schema exposes this shared interface. Other hosts keep
+	// the established query until their interface capability is verified.
+	common := ""
+	if strings.EqualFold(c.config.Host, "github.com") {
+		common = "... on ProjectV2FieldCommon{id name dataType createdAt updatedAt}"
+	}
+	selection = strings.Replace(selection, "COMMON", common, 1)
+	query := `query($owner:String!,$number:Int!,$after:String){` + selection + `}`
 	var after any
 	if req.After != "" {
 		after = req.After

@@ -71,6 +71,45 @@ func TestUnknownFieldTypeIsExplicitlyPartial(t *testing.T) {
 	}
 }
 
+func TestUnknownFieldCommonIdentitySurvivesNormalization(t *testing.T) {
+	const unknown = `{"__typename":"ProjectV2MultiSelectField","id":"unknownA","name":"Tags","dataType":"MULTI_SELECT","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z"}`
+	scope := Scope{Host: "github.com", Owner: "example", OwnerType: "user", Number: 7}
+	f := &fakeSource{pages: []github.Response{page("user", "example", "100", "projectA", "["+unknown+"]", false, "")}}
+	got, err := Collect(context.Background(), f, scope, "100")
+	if err != nil || got.Status != "partial" || len(got.UnsupportedFields) != 1 || got.UnsupportedFields[0].ID != "unknownA" || got.UnsupportedFields[0].Name != "Tags" || got.UnsupportedFields[0].DataType != "MULTI_SELECT" {
+		t.Fatalf("common fields lost: %#v, %v", got.UnsupportedFields, err)
+	}
+	normalized, err := Normalize(got, scope)
+	if err != nil || len(normalized.UnsupportedFields) != 1 || normalized.UnsupportedFields[0].ID != "unknownA" {
+		t.Fatalf("normalization lost common fields: %v", err)
+	}
+	got.UnsupportedFields[0].Name = "modified"
+	if normalized.UnsupportedFields[0].Name != "Tags" {
+		t.Fatal("normalization did not detach fields")
+	}
+	invalid := normalized
+	invalid.UnsupportedFields = append([]Field(nil), normalized.UnsupportedFields...)
+	invalid.UnsupportedFields[0].Type = "DifferentType"
+	if _, err = Normalize(invalid, scope); err == nil {
+		t.Fatal("unreported unsupported type accepted")
+	}
+	invalid = normalized
+	invalid.UnsupportedFields = append(append([]Field(nil), normalized.UnsupportedFields...), normalized.UnsupportedFields[0])
+	invalid.UnsupportedFieldTypes = append(append([]string(nil), normalized.UnsupportedFieldTypes...), normalized.UnsupportedFieldTypes[0])
+	if _, err = Normalize(invalid, scope); err == nil {
+		t.Fatal("duplicate normalized identity accepted")
+	}
+	duplicate := &fakeSource{pages: []github.Response{page("user", "example", "100", "projectA", "["+unknown+","+unknown+"]", false, "")}}
+	if _, err = Collect(context.Background(), duplicate, scope, "100"); err == nil {
+		t.Fatal("duplicate unsupported identity accepted")
+	}
+	malformed := strings.Replace(unknown, `"id":"unknownA",`, "", 1)
+	f = &fakeSource{pages: []github.Response{page("user", "example", "100", "projectA", "["+malformed+"]", false, "")}}
+	if _, err = Collect(context.Background(), f, scope, "100"); err == nil {
+		t.Fatal("incomplete common fields accepted")
+	}
+}
+
 func TestProjectURLAndOptionNullFailClosed(t *testing.T) {
 	good := page("user", "example", "100", "projectA", "["+selectField+"]", false, "")
 	badURL := good

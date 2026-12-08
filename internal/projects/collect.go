@@ -65,7 +65,10 @@ type Snapshot struct {
 	UpdatedAt             string   `json:"updated_at"`
 	Fields                []Field  `json:"fields"`
 	UnsupportedFieldTypes []string `json:"unsupported_field_types"`
-	Status                string   `json:"status"`
+	// UnsupportedFields retains only the bounded common interface fields the
+	// host actually returned; type-specific definitions remain unavailable.
+	UnsupportedFields []Field `json:"unsupported_fields,omitempty"`
+	Status            string  `json:"status"`
 }
 type Error struct{ Code string }
 
@@ -317,6 +320,13 @@ func Collect(ctx context.Context, source Source, scope Scope, principal string) 
 			if unsupported {
 				result.Status = "partial"
 				result.UnsupportedFieldTypes = append(result.UnsupportedFieldTypes, field.Type)
+				if field.ID != "" {
+					if seenIDs[field.ID] {
+						return Snapshot{}, fail("SOURCE_INCONSISTENT")
+					}
+					seenIDs[field.ID] = true
+					result.UnsupportedFields = append(result.UnsupportedFields, field)
+				}
 				continue
 			}
 			if seenIDs[field.ID] {
@@ -330,6 +340,7 @@ func Collect(ctx context.Context, source Source, scope Scope, principal string) 
 		}
 		if !*p.Fields.PageInfo.HasNext {
 			sort.Slice(result.Fields, func(i, j int) bool { return result.Fields[i].ID < result.Fields[j].ID })
+			sort.Slice(result.UnsupportedFields, func(i, j int) bool { return result.UnsupportedFields[i].ID < result.UnsupportedFields[j].ID })
 			sort.Strings(result.UnsupportedFieldTypes)
 			return result, nil
 		}
@@ -373,7 +384,25 @@ func parseField(raw json.RawMessage) (Field, bool, error) {
 	switch f.Type {
 	case "ProjectV2Field", "ProjectV2SingleSelectField", "ProjectV2IterationField":
 	default:
-		return Field{Type: f.Type}, true, nil
+		// Older hosts may provide only __typename. Do not invent identity or
+		// metadata when the common interface was not selected by the source.
+		if !fields(raw, "id") {
+			for _, key := range []string{"name", "dataType", "createdAt", "updatedAt"} {
+				if fields(raw, key) {
+					return Field{}, false, fail("SOURCE_INVALID")
+				}
+			}
+			return Field{Type: f.Type}, true, nil
+		}
+		if !fields(raw, "name", "dataType", "createdAt", "updatedAt") || !opaque(f.ID) || !textOK(f.Name, 512, false) || !textOK(f.DataType, 100, false) || !dateTime(f.CreatedAt) || !dateTime(f.UpdatedAt) {
+			return Field{}, false, fail("SOURCE_INVALID")
+		}
+		created, _ := time.Parse(time.RFC3339Nano, f.CreatedAt)
+		updated, _ := time.Parse(time.RFC3339Nano, f.UpdatedAt)
+		if updated.Before(created) {
+			return Field{}, false, fail("SOURCE_INCONSISTENT")
+		}
+		return Field{ID: f.ID, Name: f.Name, Type: f.Type, DataType: f.DataType, CreatedAt: f.CreatedAt, UpdatedAt: f.UpdatedAt}, true, nil
 	}
 	if !fields(raw, "id", "name", "dataType", "createdAt", "updatedAt") || !opaque(f.ID) || !textOK(f.Name, 512, false) || !textOK(f.DataType, 100, false) || !dateTime(f.CreatedAt) || !dateTime(f.UpdatedAt) {
 		return Field{}, false, fail("SOURCE_INVALID")

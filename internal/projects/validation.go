@@ -42,7 +42,29 @@ func Normalize(input Snapshot, scope Scope) (Snapshot, error) {
 			return Snapshot{}, fail("SOURCE_INVALID")
 		}
 	}
+	if len(input.UnsupportedFields) > len(input.UnsupportedFieldTypes) {
+		return Snapshot{}, fail("SOURCE_INCONSISTENT")
+	}
+	types := make(map[string]int, len(input.UnsupportedFieldTypes))
+	for _, typ := range input.UnsupportedFieldTypes {
+		types[typ]++
+	}
 	var size int64
+	for _, field := range input.UnsupportedFields {
+		if types[field.Type] == 0 || !opaque(field.ID) || !textOK(field.Name, 512, false) || !textOK(field.DataType, 100, false) || !dateTime(field.CreatedAt) || !dateTime(field.UpdatedAt) || field.Options != nil || field.Configuration != nil {
+			return Snapshot{}, fail("SOURCE_INVALID")
+		}
+		created, _ := time.Parse(time.RFC3339Nano, field.CreatedAt)
+		updated, _ := time.Parse(time.RFC3339Nano, field.UpdatedAt)
+		if updated.Before(created) {
+			return Snapshot{}, fail("SOURCE_INCONSISTENT")
+		}
+		types[field.Type]--
+		size += int64(len(field.ID) + len(field.Name) + len(field.Type) + len(field.DataType) + 512)
+		if size > 64<<20 {
+			return Snapshot{}, fail("SOURCE_LIMIT")
+		}
+	}
 	for _, field := range input.Fields {
 		for _, value := range []string{field.ID, field.Name, field.Type, field.DataType, field.CreatedAt, field.UpdatedAt} {
 			if !utf8.ValidString(value) {
@@ -85,6 +107,12 @@ func Normalize(input Snapshot, scope Scope) (Snapshot, error) {
 	}
 	out.Owner = strings.ToLower(out.Owner)
 	seen := map[string]bool{}
+	for _, f := range out.UnsupportedFields {
+		if seen[f.ID] {
+			return Snapshot{}, fail("SOURCE_INCONSISTENT")
+		}
+		seen[f.ID] = true
+	}
 	for i, f := range out.Fields {
 		if seen[f.ID] || f.Options == nil {
 			return Snapshot{}, fail("SOURCE_INCONSISTENT")
@@ -136,6 +164,7 @@ func Normalize(input Snapshot, scope Scope) (Snapshot, error) {
 		out.Fields[i] = normalized
 	}
 	sort.Slice(out.Fields, func(i, j int) bool { return out.Fields[i].ID < out.Fields[j].ID })
+	sort.Slice(out.UnsupportedFields, func(i, j int) bool { return out.UnsupportedFields[i].ID < out.UnsupportedFields[j].ID })
 	sort.Strings(out.UnsupportedFieldTypes)
 	return out, nil
 }
