@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"strings"
 	"testing"
 )
 
@@ -45,6 +46,7 @@ func TestSyncCoordinatorValidatesBeforeWorkAndDryRunIsPure(t *testing.T) {
 		{"duplicate scoped job", syncExecutionOptions{}, []resourceSyncJob{job, {ID: "ISSUES/APP", Run: job.Run}}},
 		{"path segment", syncExecutionOptions{}, []resourceSyncJob{job, {ID: "issues/../other", Run: job.Run}}},
 		{"missing callback", syncExecutionOptions{}, []resourceSyncJob{job, {ID: "issues/other"}}},
+		{"oversized job id", syncExecutionOptions{}, []resourceSyncJob{job, {ID: strings.Repeat("A", 1<<20), Run: job.Run}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := coordinateResources(context.Background(), tc.opts, tc.jobs); Code(err) != "SYNC_OPTIONS_INVALID" || calls != 0 {

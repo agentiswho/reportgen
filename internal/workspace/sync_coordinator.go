@@ -52,8 +52,11 @@ func coordinateResources(ctx context.Context, opts syncExecutionOptions, jobs []
 	seen := make(map[string]bool, len(jobs))
 	result := syncExecution{Resources: make([]resourceSyncOutcome, len(jobs))}
 	for i, job := range jobs {
+		if len(job.ID) > 201 || !syncJobID.MatchString(job.ID) || job.Run == nil {
+			return syncExecution{}, failure("SYNC_OPTIONS_INVALID")
+		}
 		key := strings.ToLower(job.ID)
-		if !syncJobID.MatchString(job.ID) || seen[key] || job.Run == nil {
+		if seen[key] {
 			return syncExecution{}, failure("SYNC_OPTIONS_INVALID")
 		}
 		for _, part := range strings.Split(job.ID, "/") {
