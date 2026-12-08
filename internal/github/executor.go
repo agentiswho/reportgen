@@ -491,7 +491,7 @@ func parseResponse(execResult execution, graphql bool) (Response, error) {
 	if result.ExitCode != 0 && !graphql {
 		return result, &Error{Code: "GH_REQUEST_FAILED"}
 	}
-	if !json.Valid(body) {
+	if !json.Valid(body) || !validJSONUnicode(body) {
 		return result, &Error{Code: "GH_RESPONSE_INVALID"}
 	}
 	if graphql {

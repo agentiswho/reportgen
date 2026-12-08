@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 
+	"github.com/agentiswho/reportgen/internal/components"
 	"github.com/agentiswho/reportgen/internal/version"
 	"github.com/spf13/cobra"
 )
@@ -58,6 +59,7 @@ func Execute(ctx context.Context, args []string, out, errout io.Writer) int {
 	root.PersistentFlags().StringVar(&format, "format", "text", "Output format: text or json")
 	root.AddCommand(completionCommandTree(root))
 	root.AddCommand(configCommand(&format))
+	root.AddCommand(componentCommand(&format))
 	root.AddCommand(initCommand(&format), workspaceCommand(&format), doctorCommand(&format), collectCommand(&format), queryCommand(&format))
 	root.AddCommand(&cobra.Command{
 		Use: "version", Short: "Show build and runtime information", Args: cobra.NoArgs,
@@ -120,6 +122,14 @@ func Execute(ctx context.Context, args []string, out, errout io.Writer) int {
 	if errors.Is(err, context.Canceled) {
 		logger.Error("operation canceled", "code", "CANCELED")
 		return 130
+	}
+	if errors.Is(err, components.ErrUnknownComponent) {
+		logger.Error("component is unavailable", "code", "COMPONENT_NOT_FOUND")
+		return 2
+	}
+	if errors.Is(err, components.ErrSchemaUnavailable) {
+		logger.Error("component schema is unavailable", "code", "COMPONENT_SCHEMA_ERROR")
+		return 1
 	}
 	var doctorErr doctorNotReady
 	if errors.As(err, &doctorErr) {
