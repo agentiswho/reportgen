@@ -3,6 +3,7 @@ package comments
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -13,8 +14,11 @@ type fakePageSource struct {
 	calls  int
 }
 
-func (s *fakePageSource) CommentPage(_ context.Context, _ Scope, n int) (Page, error) {
+func (s *fakePageSource) CommentPage(_ context.Context, _ Scope, n int, cursor string) (Page, error) {
 	s.calls++
+	if n == 1 && cursor != "" || n > 1 && cursor != "cursor-"+strconv.Itoa(n-1) {
+		return Page{}, errors.New("unexpected cursor")
+	}
 	if n == s.failAt {
 		return Page{}, errors.New("synthetic confidential source text")
 	}
@@ -26,10 +30,25 @@ func (s *fakePageSource) CommentPage(_ context.Context, _ Scope, n int) (Page, e
 }
 func boolPtr(v bool) *bool { return &v }
 func testScope() Scope {
-	return Scope{Enabled: true, Host: "github.com", RepositoryID: "5", IssueID: "1", IssueNumber: 10, PrincipalID: "7"}
+	return Scope{Enabled: true, Host: "github.com", Owner: "example", Repository: "app", RepositoryID: "5", IssueID: "1", IssueNumber: 10, PrincipalID: "7"}
 }
 func page(scope Scope, n int, more bool, items []Comment) Page {
-	return Page{scope.Host, scope.RepositoryID, scope.IssueID, scope.IssueNumber, scope.PrincipalID, n, "supported", items, boolPtr(more)}
+	cursor := ""
+	if more {
+		cursor = "cursor-" + strconv.Itoa(n)
+	}
+	return Page{Host: scope.Host, Owner: scope.Owner, Repository: scope.Repository, RepositoryID: scope.RepositoryID, IssueID: scope.IssueID, IssueNumber: scope.IssueNumber, PrincipalID: scope.PrincipalID, Page: n, Capability: "supported", Items: items, HasNext: boolPtr(more), NextCursor: cursor}
+}
+
+func TestCollectRejectsRepeatingCursor(t *testing.T) {
+	scope := testScope()
+	first, second := page(scope, 1, true, []Comment{}), page(scope, 2, true, []Comment{})
+	second.NextCursor = first.NextCursor
+	s := &fakePageSource{pages: map[int]Page{1: first, 2: second}}
+	got, err := Collect(context.Background(), s, scope, nil)
+	if err != ErrInvalid || got.Status != "incomplete" || s.calls != 2 {
+		t.Fatalf("got %#v, %v, calls %d", got, err, s.calls)
+	}
 }
 
 func TestDisabledCollectionMakesNoRequest(t *testing.T) {
@@ -94,7 +113,7 @@ func TestCollectRejectsWrongScopeDenialAfterFirstPage(t *testing.T) {
 func TestCollectRejectsInvalidPageEvidence(t *testing.T) {
 	scope := testScope()
 	for _, mutate := range []func(*Page){
-		func(p *Page) { p.PrincipalID = "8" }, func(p *Page) { p.RepositoryID = "6" }, func(p *Page) { p.IssueID = "2" }, func(p *Page) { p.Page = 2 }, func(p *Page) { p.HasNext = nil }, func(p *Page) { p.Items = nil },
+		func(p *Page) { p.PrincipalID = "8" }, func(p *Page) { p.RepositoryID = "6" }, func(p *Page) { p.Owner = "other" }, func(p *Page) { p.Repository = "other" }, func(p *Page) { p.IssueID = "2" }, func(p *Page) { p.Page = 2 }, func(p *Page) { p.HasNext = nil }, func(p *Page) { p.Items = nil },
 	} {
 		p := page(scope, 1, false, []Comment{})
 		mutate(&p)
