@@ -91,6 +91,11 @@ func upgradeWithHook(ctx context.Context, opts Options, plan []migration, afterB
 	if version < 1 || version > len(plan) {
 		return Info{}, failure("MIGRATION_UNSUPPORTED")
 	}
+	if version <= schemaVersion {
+		if err := verifyUpgradeSchema(ctx, tx, version); err != nil {
+			return Info{}, err
+		}
+	}
 	var id, created, storedScope string
 	var storedPrincipal sql.NullString
 	if err := tx.QueryRowContext(ctx, "SELECT w.id,w.created_at,s.scope_json,s.principal_id FROM workspace w JOIN source_scope s ON s.workspace_id=w.id").Scan(&id, &created, &storedScope, &storedPrincipal); err != nil {
@@ -131,6 +136,11 @@ func upgradeWithHook(ctx context.Context, opts Options, plan []migration, afterB
 		}
 		if err := migrateTx(ctx, tx, plan); err != nil {
 			return Info{}, err
+		}
+		if len(plan) <= schemaVersion {
+			if err := verifyUpgradeSchema(ctx, tx, len(plan)); err != nil {
+				return Info{}, err
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
