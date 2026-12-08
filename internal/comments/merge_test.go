@@ -84,6 +84,16 @@ func TestCommentBodyDoesNotAppearInDefaultFormats(t *testing.T) {
 	if c.Body() != sentinel {
 		t.Fatal("explicit body access lost data")
 	}
+	result := Result{Status: "complete", Comments: []Comment{c}}
+	encodedResult, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, out := range []string{string(encodedResult), fmt.Sprintf("%v", result), fmt.Sprintf("%+v", result), fmt.Sprintf("%#v", result)} {
+		if strings.Contains(out, sentinel) {
+			t.Fatal("body leaked through result format")
+		}
+	}
 }
 
 func TestMergeAllowsLargeOverlappingRefresh(t *testing.T) {
