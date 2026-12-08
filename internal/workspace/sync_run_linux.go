@@ -400,7 +400,7 @@ func commitIssueSync(ctx context.Context, opts Options, plan syncIssuePlan, evid
 		if evidence.Delta == nil || !since.Valid || !cp.exists || cp.sequence != baselineSeq || cp.snapshot != baseline || evidence.Delta.Since != since.String {
 			return syncIssueResult{}, failure("SOURCE_INCONSISTENT")
 		}
-		result, err = mergeIssueDelta(prior, *evidence.Delta)
+		result, err = mergeIssueDelta(prior, *evidence.Delta, s.bodyAllowed)
 		if err != nil {
 			return syncIssueResult{}, err
 		}

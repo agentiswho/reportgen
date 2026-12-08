@@ -13,7 +13,7 @@ import (
 // commit the result, history and checkpoint in one transaction. A
 // RECONCILIATION_REQUIRED result must not advance a checkpoint; a fresh full
 // observation is needed when source metadata changes independently.
-func mergeIssueDelta(base issues.Snapshot, delta issues.Delta) (issues.Snapshot, error) {
+func mergeIssueDelta(base issues.Snapshot, delta issues.Delta, includeBodies bool) (issues.Snapshot, error) {
 	if delta.Status != "pages_complete" || delta.Consistency != "non_atomic" {
 		return issues.Snapshot{}, failure("SOURCE_INCONSISTENT")
 	}
@@ -71,6 +71,9 @@ func mergeIssueDelta(base issues.Snapshot, delta issues.Delta) (issues.Snapshot,
 		}
 		if updated.Before(previous) {
 			continue
+		}
+		if includeBodies && current.Body != nil && item.Body == nil {
+			return issues.Snapshot{}, failure("RECONCILIATION_REQUIRED")
 		}
 		if updated.Equal(previous) {
 			a, e1 := json.Marshal(issueComparableTimes(current))
@@ -210,6 +213,9 @@ func validateFullIssueObservation(base, observed issues.Snapshot, includeBodies 
 			return issues.Snapshot{}, failure("SOURCE_INCONSISTENT")
 		}
 		if newUpdated.Before(updated) {
+			return issues.Snapshot{}, failure("RECONCILIATION_REQUIRED")
+		}
+		if includeBodies && old.Body != nil && next.Body == nil {
 			return issues.Snapshot{}, failure("RECONCILIATION_REQUIRED")
 		}
 		// Legacy unknown-capability snapshots can still contain known types.

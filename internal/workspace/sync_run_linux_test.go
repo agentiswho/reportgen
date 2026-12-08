@@ -451,7 +451,7 @@ func TestIssueSyncFullRecoversTypeCapabilityWithoutDroppingPriorData(t *testing.
 			observed.Issues[0].TypeStatus = "supported"
 			observed.Issues[0].Type = &issues.IssueType{ID: "node:type-1", Name: "Bug"}
 			delta := issues.Delta{Repository: observed.Repository, TypeCapability: observed.TypeCapability, Since: "2026-01-01T00:00:00Z", Status: "pages_complete", Consistency: "non_atomic", Issues: observed.Issues}
-			if _, err := mergeIssueDelta(base, delta); Code(err) != "RECONCILIATION_REQUIRED" {
+			if _, err := mergeIssueDelta(base, delta, true); Code(err) != "RECONCILIATION_REQUIRED" {
 				t.Fatal("capability change did not request a full observation", err)
 			}
 			now := time.Date(2026, 1, 4, 0, 0, 0, 0, time.UTC)
