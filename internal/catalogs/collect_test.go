@@ -2,9 +2,11 @@ package catalogs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/agentiswho/reportgen/internal/github"
 )
@@ -33,6 +35,60 @@ func pageFixture(nodes string, next bool, cursor string) github.Response {
 }
 func scope() Scope {
 	return Scope{Host: "github.com", Owner: "example", Repository: "app", RepositoryID: "101"}
+}
+
+type cancelingCatalogSource struct {
+	pages    []github.Response
+	calls    int
+	cancelAt int
+	cancel   context.CancelFunc
+}
+
+func (*cancelingCatalogSource) Host() string { return "github.com" }
+func (s *cancelingCatalogSource) CatalogGraphQL(_ context.Context, _ github.CatalogRequest) (github.Response, error) {
+	s.calls++
+	if s.calls == s.cancelAt {
+		s.cancel()
+	}
+	if s.calls > len(s.pages) {
+		return github.Response{}, fmt.Errorf("unexpected request")
+	}
+	return s.pages[s.calls-1], nil
+}
+
+func TestCatalogCollectCancellationDiscardsSnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		cancelAt, wantCalls int
+		pre                 bool
+	}{
+		{"before first page", 0, 0, true},
+		{"during first page", 1, 1, false},
+		{"during last page", 2, 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			source := &cancelingCatalogSource{pages: []github.Response{pageFixture(labelA, true, "cursor"), pageFixture(labelB, false, "")}, cancelAt: tc.cancelAt, cancel: cancel}
+			if tc.pre {
+				cancel()
+			}
+			got, err := Collect(ctx, source, scope(), "100", github.CatalogLabels)
+			if !errors.Is(err, context.Canceled) || source.calls != tc.wantCalls || got.Status != "" || got.Labels != nil {
+				t.Fatal("canceled collection returned data or requested another page", err)
+			}
+		})
+	}
+}
+
+func TestCatalogCollectPreservesExpiredDeadline(t *testing.T) {
+	ctx, cancel := context.WithDeadline(context.Background(), time.Unix(1, 0))
+	defer cancel()
+	source := &fakeSource{}
+	got, err := Collect(ctx, source, scope(), "100", github.CatalogLabels)
+	if !errors.Is(err, context.DeadlineExceeded) || len(source.calls) != 0 || got.Status != "" {
+		t.Fatal("expired deadline not preserved", err)
+	}
 }
 
 const labelA = `{"id":"labelA","name":"Used","color":"ffffff","description":null,"isDefault":false,"createdAt":null,"updatedAt":null}`

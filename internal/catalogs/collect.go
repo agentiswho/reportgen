@@ -227,7 +227,13 @@ func Collect(ctx context.Context, source Source, scope Scope, principal string, 
 	after := ""
 	total := 0
 	for pageNum := 0; pageNum < 1000; pageNum++ {
+		if err := ctx.Err(); err != nil {
+			return Snapshot{}, err
+		}
 		response, e := source.CatalogGraphQL(ctx, github.CatalogRequest{Owner: scope.Owner, Repository: scope.Repository, Kind: kind, After: after})
+		if err := ctx.Err(); err != nil {
+			return Snapshot{}, err
+		}
 		if e != nil {
 			if kind == github.CatalogIssueTypes && len(response.GraphQLErrors) == 1 && response.GraphQLErrors[0].Type == "ISSUE_TYPES_UNSUPPORTED" {
 				return Snapshot{}, fail("SOURCE_UNSUPPORTED")
@@ -320,6 +326,9 @@ func Collect(ctx context.Context, source Source, scope Scope, principal string, 
 			sort.Slice(out.Labels, func(i, j int) bool { return out.Labels[i].ID < out.Labels[j].ID })
 			sort.Slice(out.IssueTypes, func(i, j int) bool { return out.IssueTypes[i].ID < out.IssueTypes[j].ID })
 			sort.Slice(out.Milestones, func(i, j int) bool { return out.Milestones[i].ID < out.Milestones[j].ID })
+			if err := ctx.Err(); err != nil {
+				return Snapshot{}, err
+			}
 			return out, nil
 		}
 		if info.End == nil || *info.End == "" || len(*info.End) > 2048 || !utf8.ValidString(*info.End) || strings.IndexFunc(*info.End, unicode.IsControl) >= 0 || cursors[*info.End] {
