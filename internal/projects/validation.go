@@ -38,7 +38,7 @@ func Normalize(input Snapshot, scope Scope) (Snapshot, error) {
 			}
 		}
 		switch typ {
-		case "ProjectV2Field", "ProjectV2SingleSelectField", "ProjectV2IterationField":
+		case "ProjectV2SingleSelectField", "ProjectV2IterationField":
 			return Snapshot{}, fail("SOURCE_INVALID")
 		}
 	}
@@ -59,11 +59,17 @@ func Normalize(input Snapshot, scope Scope) (Snapshot, error) {
 		if updated.Before(created) {
 			return Snapshot{}, fail("SOURCE_INCONSISTENT")
 		}
+		if field.Type == "ProjectV2Field" && (!graphQLEnum(field.DataType) || scalarFieldDataType(field.DataType) || field.DataType == "SINGLE_SELECT" || field.DataType == "MULTI_SELECT" || field.DataType == "ITERATION") {
+			return Snapshot{}, fail("SOURCE_INVALID")
+		}
 		types[field.Type]--
 		size += int64(len(field.ID) + len(field.Name) + len(field.Type) + len(field.DataType) + 512)
 		if size > 64<<20 {
 			return Snapshot{}, fail("SOURCE_LIMIT")
 		}
+	}
+	if types["ProjectV2Field"] != 0 {
+		return Snapshot{}, fail("SOURCE_INCONSISTENT")
 	}
 	for _, field := range input.Fields {
 		for _, value := range []string{field.ID, field.Name, field.Type, field.DataType, field.CreatedAt, field.UpdatedAt} {

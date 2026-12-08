@@ -97,6 +97,26 @@ func opaque(s string) bool {
 	return true
 }
 func sameOptional(a, b *string) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }
+
+func scalarFieldDataType(value string) bool {
+	switch value {
+	case "ASSIGNEES", "LINKED_PULL_REQUESTS", "REVIEWERS", "LABELS", "MILESTONE", "REPOSITORY", "TITLE", "TEXT", "NUMBER", "DATE", "TRACKS", "TRACKED_BY", "ISSUE_TYPE", "PARENT_ISSUE", "SUB_ISSUES_PROGRESS", "CREATED", "UPDATED", "CLOSED":
+		return true
+	}
+	return false
+}
+
+func graphQLEnum(value string) bool {
+	if len(value) == 0 || len(value) > 100 || value == "true" || value == "false" || value == "null" || strings.HasPrefix(value, "__") {
+		return false
+	}
+	for i, c := range value {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || i > 0 && c >= '0' && c <= '9') {
+			return false
+		}
+	}
+	return true
+}
 func validProjectURL(raw string, scope Scope) bool {
 	if !textOK(raw, 2048, false) {
 		return false
@@ -449,6 +469,7 @@ func parseField(raw json.RawMessage) (Field, bool, error) {
 	if !fields(raw, "id", "name", "dataType", "createdAt", "updatedAt") || !opaque(f.ID) || !textOK(f.Name, 512, false) || !textOK(f.DataType, 100, false) || !dateTime(f.CreatedAt) || !dateTime(f.UpdatedAt) {
 		return Field{}, false, fail("SOURCE_INVALID")
 	}
+	unknownScalar := false
 	switch f.Type {
 	case "ProjectV2SingleSelectField":
 		if f.DataType != "SINGLE_SELECT" {
@@ -463,16 +484,23 @@ func parseField(raw json.RawMessage) (Field, bool, error) {
 			return Field{}, false, fail("SOURCE_INCONSISTENT")
 		}
 	case "ProjectV2Field":
-		switch f.DataType {
-		case "ASSIGNEES", "LINKED_PULL_REQUESTS", "REVIEWERS", "LABELS", "MILESTONE", "REPOSITORY", "TITLE", "TEXT", "NUMBER", "DATE", "TRACKS", "TRACKED_BY", "ISSUE_TYPE", "PARENT_ISSUE", "SUB_ISSUES_PROGRESS", "CREATED", "UPDATED", "CLOSED":
-		default:
+		if f.DataType == "SINGLE_SELECT" || f.DataType == "MULTI_SELECT" || f.DataType == "ITERATION" {
 			return Field{}, false, fail("SOURCE_INCONSISTENT")
+		}
+		if !scalarFieldDataType(f.DataType) {
+			if !graphQLEnum(f.DataType) {
+				return Field{}, false, fail("SOURCE_INVALID")
+			}
+			unknownScalar = true
 		}
 	}
 	a, _ := time.Parse(time.RFC3339Nano, f.CreatedAt)
 	b, _ := time.Parse(time.RFC3339Nano, f.UpdatedAt)
 	if b.Before(a) {
 		return Field{}, false, fail("SOURCE_INCONSISTENT")
+	}
+	if unknownScalar {
+		return Field{ID: f.ID, Name: f.Name, Type: f.Type, DataType: f.DataType, CreatedAt: f.CreatedAt, UpdatedAt: f.UpdatedAt}, true, nil
 	}
 	out := Field{ID: f.ID, Name: f.Name, Type: f.Type, DataType: f.DataType, CreatedAt: f.CreatedAt, UpdatedAt: f.UpdatedAt, Options: []Option{}}
 	if f.Type == "ProjectV2SingleSelectField" || f.Type == "ProjectV2MultiSelectField" {

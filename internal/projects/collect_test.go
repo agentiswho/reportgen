@@ -131,6 +131,49 @@ func TestUnknownFieldTypeIsExplicitlyPartial(t *testing.T) {
 	}
 }
 
+func TestUnknownScalarFieldDataTypeRetainsEvidenceAsPartial(t *testing.T) {
+	const unknown = `{"__typename":"ProjectV2Field","id":"fieldFuture","name":"New kind","dataType":"FUTURE_KIND","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z"}`
+	scope := Scope{Host: "github.com", Owner: "example", OwnerType: "user", Number: 7}
+	f := &fakeSource{pages: []github.Response{page("user", "example", "100", "projectA", "["+unknown+"]", false, "")}}
+	got, err := Collect(context.Background(), f, scope, "100")
+	if err != nil || got.Status != "partial" || len(got.Fields) != 0 || len(got.UnsupportedFieldTypes) != 1 || got.UnsupportedFieldTypes[0] != "ProjectV2Field" || len(got.UnsupportedFields) != 1 || got.UnsupportedFields[0].ID != "fieldFuture" || got.UnsupportedFields[0].DataType != "FUTURE_KIND" {
+		t.Fatal("unknown data type was not retained as partial", err)
+	}
+	normalized, err := Normalize(got, scope)
+	if err != nil || normalized.UnsupportedFields[0].Name != "New kind" {
+		t.Fatal("unsupported field was not retained by normalization", err)
+	}
+	invalid := normalized
+	invalid.UnsupportedFields = append([]Field(nil), normalized.UnsupportedFields...)
+	invalid.UnsupportedFields[0].DataType = "TEXT"
+	if _, err = Normalize(invalid, scope); err == nil {
+		t.Fatal("supported field falsely marked unsupported")
+	}
+	invalid = normalized
+	invalid.UnsupportedFields = nil
+	if _, err = Normalize(invalid, scope); err == nil {
+		t.Fatal("known field type without evidence accepted")
+	}
+	contradictory := strings.Replace(unknown, `"FUTURE_KIND"`, `"SINGLE_SELECT"`, 1)
+	f = &fakeSource{pages: []github.Response{page("user", "example", "100", "projectA", "["+contradictory+"]", false, "")}}
+	if _, err = Collect(context.Background(), f, scope, "100"); err == nil {
+		t.Fatal("contradictory field type accepted")
+	}
+	for _, name := range []string{"true", "false", "null", "__reserved", "9INVALID", "bad name"} {
+		bad := strings.Replace(unknown, `"FUTURE_KIND"`, `"`+name+`"`, 1)
+		f = &fakeSource{pages: []github.Response{page("user", "example", "100", "projectA", "["+bad+"]", false, "")}}
+		if _, err = Collect(context.Background(), f, scope, "100"); err == nil {
+			t.Fatal("invalid GraphQL enum accepted by collector", name)
+		}
+		invalid = normalized
+		invalid.UnsupportedFields = append([]Field(nil), normalized.UnsupportedFields...)
+		invalid.UnsupportedFields[0].DataType = name
+		if _, err = Normalize(invalid, scope); err == nil {
+			t.Fatal("invalid GraphQL enum accepted by normalizer", name)
+		}
+	}
+}
+
 func TestUnknownFieldCommonIdentitySurvivesNormalization(t *testing.T) {
 	const unknown = `{"__typename":"ProjectV2FutureField","id":"unknownA","name":"Tags","dataType":"FUTURE","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z"}`
 	scope := Scope{Host: "github.com", Owner: "example", OwnerType: "user", Number: 7}

@@ -70,6 +70,44 @@ func TestProjectSchemaPersistsImmutableObservations(t *testing.T) {
 	}
 }
 
+func TestProjectSchemaRetainsUnknownScalarField(t *testing.T) {
+	cleanConfigEnvironment(t)
+	ctx := context.Background()
+	dir := privateDir(t)
+	if _, err := Initialize(ctx, Options{Path: dir, Owner: "example", OwnerType: "user", Projects: []int{7}}); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}
+	scope, snapshot := projectFixture()
+	snapshot.Status = "partial"
+	snapshot.UnsupportedFieldTypes = []string{"ProjectV2Field"}
+	snapshot.UnsupportedFields = []projects.Field{{ID: "fieldFuture", Name: "New kind", Type: "ProjectV2Field", DataType: "FUTURE_KIND", CreatedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}}
+	first, err := SaveProjectSchema(ctx, opts, scope, snapshot, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := SaveProjectSchema(ctx, opts, scope, snapshot, time.Now())
+	if err != nil || !again.Reused || first.SnapshotID != again.SnapshotID {
+		t.Fatal("identical partial evidence not reused", err)
+	}
+	store, err := openIssueStore(ctx, opts, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	var raw []byte
+	if err = store.db.db.QueryRowContext(ctx, "SELECT content_json FROM project_snapshots WHERE id=?", first.SnapshotID).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var retained projects.Snapshot
+	if json.Unmarshal(raw, &retained) != nil || retained.Status != "partial" || len(retained.UnsupportedFields) != 1 || retained.UnsupportedFields[0].ID != "fieldFuture" || retained.UnsupportedFields[0].DataType != "FUTURE_KIND" {
+		t.Fatal("unsupported data type lost in storage")
+	}
+	if _, err = projects.Normalize(retained, scope); err != nil {
+		t.Fatal("retained evidence cannot be normalized", err)
+	}
+}
+
 func TestProjectSchemaRejectsScopeIdentityAndMalformedInput(t *testing.T) {
 	cleanConfigEnvironment(t)
 	ctx := context.Background()
