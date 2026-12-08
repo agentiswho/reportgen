@@ -10,4 +10,6 @@ The GitHub connection needs permission to read the selected Project. Collection 
 
 Snapshot compatibility is one-way: the newer collector can normalize previously retained partial multi-select snapshots, but older versions do not recognize a complete multi-select field produced by this collector. An older version fails explicitly when normalizing such a snapshot; downgrading does not make the new snapshot readable by that version.
 
+Select fields store their options in ID order and separately record option IDs in the order observed in the GraphQL response, with source `graphql_response`. That observation is not a guarantee of GitHub UI order. Older snapshots have no order observation; their option order remains unknown. A change only to observed order changes the snapshot content digest. Older readers may ignore the added order metadata and must not be used to preserve it on a new collection.
+
 This feature is still being integrated with the workspace disclosure policy. It must not be exposed through an external or MCP adapter until that integration and policy-filtered queries are complete.

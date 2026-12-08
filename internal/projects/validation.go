@@ -51,7 +51,7 @@ func Normalize(input Snapshot, scope Scope) (Snapshot, error) {
 	}
 	var size int64
 	for _, field := range input.UnsupportedFields {
-		if types[field.Type] == 0 || !opaque(field.ID) || !textOK(field.Name, 512, false) || !textOK(field.DataType, 100, false) || !dateTime(field.CreatedAt) || !dateTime(field.UpdatedAt) || field.Options != nil || field.Configuration != nil {
+		if types[field.Type] == 0 || !opaque(field.ID) || !textOK(field.Name, 512, false) || !textOK(field.DataType, 100, false) || !dateTime(field.CreatedAt) || !dateTime(field.UpdatedAt) || field.Options != nil || field.OptionOrder != nil || field.Configuration != nil {
 			return Snapshot{}, fail("SOURCE_INVALID")
 		}
 		created, _ := time.Parse(time.RFC3339Nano, field.CreatedAt)
@@ -73,6 +73,25 @@ func Normalize(input Snapshot, scope Scope) (Snapshot, error) {
 		}
 		if len(field.Options) > 10000 || field.Configuration != nil && len(field.Configuration.Iterations) > 10000 {
 			return Snapshot{}, fail("SOURCE_LIMIT")
+		}
+		if field.OptionOrder != nil {
+			if field.Type != "ProjectV2SingleSelectField" && field.Type != "ProjectV2MultiSelectField" || field.OptionOrder.Source != "graphql_response" || field.OptionOrder.IDs == nil || len(field.OptionOrder.IDs) != len(field.Options) {
+				return Snapshot{}, fail("SOURCE_INVALID")
+			}
+			ids := make(map[string]bool, len(field.Options))
+			for _, option := range field.Options {
+				ids[option.ID] = true
+			}
+			for _, id := range field.OptionOrder.IDs {
+				if !opaque(id) || !ids[id] {
+					return Snapshot{}, fail("SOURCE_INVALID")
+				}
+				delete(ids, id)
+				size += int64(len(id) + 32)
+			}
+			if len(ids) != 0 {
+				return Snapshot{}, fail("SOURCE_INVALID")
+			}
 		}
 		size += int64(len(field.ID) + len(field.Name) + len(field.Type) + len(field.DataType) + 512)
 		for _, option := range field.Options {
@@ -166,6 +185,9 @@ func Normalize(input Snapshot, scope Scope) (Snapshot, error) {
 		if unsupported {
 			return Snapshot{}, fail("SOURCE_INVALID")
 		}
+		// Re-parsing validates options but cannot recover source order from a
+		// legacy sorted snapshot. Retain only explicitly recorded provenance.
+		normalized.OptionOrder = f.OptionOrder
 		out.Fields[i] = normalized
 	}
 	sort.Slice(out.Fields, func(i, j int) bool { return out.Fields[i].ID < out.Fields[j].ID })

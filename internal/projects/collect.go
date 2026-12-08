@@ -29,6 +29,13 @@ type Option struct {
 	Color       string `json:"color"`
 	Description string `json:"description"`
 }
+
+// OptionOrder records the order observed in one GraphQL response. It does not
+// claim a stable GitHub UI order. Nil means the source order is unavailable.
+type OptionOrder struct {
+	Source string   `json:"source"`
+	IDs    []string `json:"ids"`
+}
 type Iteration struct {
 	ID           string `json:"id"`
 	Title        string `json:"title"`
@@ -50,6 +57,7 @@ type Field struct {
 	CreatedAt     string           `json:"created_at"`
 	UpdatedAt     string           `json:"updated_at"`
 	Options       []Option         `json:"options"`
+	OptionOrder   *OptionOrder     `json:"option_order,omitempty"`
 	Configuration *IterationConfig `json:"configuration"`
 }
 type Snapshot struct {
@@ -224,6 +232,9 @@ type rawOwner struct {
 // Collect fails closed on identity changes or partial responses; unknown field
 // union types are recorded as unsupported instead of being called complete.
 func Collect(ctx context.Context, source Source, scope Scope, principal string) (Snapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return Snapshot{}, err
+	}
 	if source == nil || !strings.EqualFold(source.Host(), scope.Host) || scope.Number < 1 || scope.OwnerType != "organization" && scope.OwnerType != "user" {
 		return Snapshot{}, fail("SCOPE_INVALID")
 	}
@@ -240,7 +251,13 @@ func Collect(ctx context.Context, source Source, scope Scope, principal string) 
 	after := ""
 	size := 0
 	for page := 0; page < 10000; page++ {
+		if err := ctx.Err(); err != nil {
+			return Snapshot{}, err
+		}
 		response, err := source.ProjectSchemaGraphQL(ctx, github.ProjectSchemaRequest{Owner: scope.Owner, Number: scope.Number, After: after})
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return Snapshot{}, ctxErr
+		}
 		if err != nil {
 			return Snapshot{}, err
 		}
@@ -310,6 +327,9 @@ func Collect(ctx context.Context, source Source, scope Scope, principal string) 
 			return Snapshot{}, fail("SOURCE_INCOMPLETE")
 		}
 		for _, node := range p.Fields.Nodes {
+			if err := ctx.Err(); err != nil {
+				return Snapshot{}, err
+			}
 			if len(result.Fields)+len(result.UnsupportedFieldTypes) >= 10000 {
 				return Snapshot{}, fail("SOURCE_LIMIT")
 			}
@@ -326,6 +346,9 @@ func Collect(ctx context.Context, source Source, scope Scope, principal string) 
 				}
 			}
 			field, unsupported, e := parseField(node)
+			if err := ctx.Err(); err != nil {
+				return Snapshot{}, err
+			}
 			if e != nil {
 				return Snapshot{}, e
 			}
@@ -354,6 +377,9 @@ func Collect(ctx context.Context, source Source, scope Scope, principal string) 
 			sort.Slice(result.Fields, func(i, j int) bool { return result.Fields[i].ID < result.Fields[j].ID })
 			sort.Slice(result.UnsupportedFields, func(i, j int) bool { return result.UnsupportedFields[i].ID < result.UnsupportedFields[j].ID })
 			sort.Strings(result.UnsupportedFieldTypes)
+			if err := ctx.Err(); err != nil {
+				return Snapshot{}, err
+			}
 			return result, nil
 		}
 		if len(p.Fields.Nodes) == 0 || p.Fields.PageInfo.End == nil {
@@ -457,6 +483,7 @@ func parseField(raw json.RawMessage) (Field, bool, error) {
 		if !fields(raw, key) || options == nil || len(options) > 10000 {
 			return Field{}, false, fail("SOURCE_INCOMPLETE")
 		}
+		out.OptionOrder = &OptionOrder{Source: "graphql_response", IDs: make([]string, 0, len(options))}
 		seen := map[string]bool{}
 		for _, o := range options {
 			if !fields(o, "id", "name", "color", "description") || nullField(o, "description") {
@@ -468,6 +495,7 @@ func parseField(raw json.RawMessage) (Field, bool, error) {
 			}
 			seen[v.ID] = true
 			out.Options = append(out.Options, v)
+			out.OptionOrder.IDs = append(out.OptionOrder.IDs, v.ID)
 		}
 		sort.Slice(out.Options, func(i, j int) bool { return out.Options[i].ID < out.Options[j].ID })
 	}
