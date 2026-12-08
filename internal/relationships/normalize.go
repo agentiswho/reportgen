@@ -26,9 +26,9 @@ type Reference struct {
 
 // Observation holds only identities: it never causes an external repository fetch.
 type Observation struct {
-	Source Reference
-	Target Reference
-	Kind   Kind
+	Source Reference `json:"source"`
+	Target Reference `json:"target"`
+	Kind   Kind      `json:"kind"`
 }
 
 // Edge uses the canonical directions parent -> child and blocker -> blocked.
@@ -47,6 +47,8 @@ type Snapshot struct {
 
 var ErrInvalid = errors.New("RELATIONSHIP_INVALID")
 
+const maxObservations = 100000
+
 func validID(s string) bool {
 	if s == "" || len(s) > 19 || s[0] == '0' {
 		return false
@@ -63,14 +65,16 @@ func validID(s string) bool {
 func validRef(r Reference) bool { return validID(r.RepositoryID) && validID(r.IssueID) }
 
 // Normalize validates and deduplicates observations and produces stable ordering.
-// A snapshot represents one observation instant, including when no edges exist.
+// ObservedAt records the selected observation time, including for empty data;
+// collection across pages is not an atomic view of the remote service.
 func Normalize(source string, observedAt time.Time, observations []Observation) (Snapshot, error) {
 	utc := observedAt.UTC()
-	if source != "github" || observedAt.IsZero() || utc.Year() < 1 || utc.Year() > 9999 || len(observations) > 1000000 {
+	if source != "github" || observedAt.IsZero() || utc.Year() < 1 || utc.Year() > 9999 || len(observations) > maxObservations {
 		return Snapshot{}, ErrInvalid
 	}
 	seen := make(map[Edge]struct{}, len(observations))
 	repositories := make(map[string]string)
+	parents := make(map[Reference]Reference)
 	for _, o := range observations {
 		if !validRef(o.Source) || !validRef(o.Target) || o.Source.IssueID == o.Target.IssueID {
 			return Snapshot{}, ErrInvalid
@@ -94,7 +98,35 @@ func Normalize(source string, observedAt time.Time, observations []Observation) 
 		default:
 			return Snapshot{}, ErrInvalid
 		}
+		if e.Kind == "parent_child" {
+			if parent, ok := parents[e.Target]; ok && parent != e.Source {
+				return Snapshot{}, ErrInvalid
+			}
+			parents[e.Target] = e.Source
+		}
 		seen[e] = struct{}{}
+	}
+	// Each child has at most one parent, so walking the parent pointers detects
+	// cycles in linear time without recursive calls on untrusted graph depth.
+	visited := make(map[Reference]bool, len(parents))
+	for child := range parents {
+		path := []Reference{}
+		active := make(map[Reference]bool)
+		for node := child; !visited[node]; {
+			if active[node] {
+				return Snapshot{}, ErrInvalid
+			}
+			active[node] = true
+			path = append(path, node)
+			parent, ok := parents[node]
+			if !ok {
+				break
+			}
+			node = parent
+		}
+		for _, node := range path {
+			visited[node] = true
+		}
 	}
 	edges := make([]Edge, 0, len(seen))
 	for e := range seen {

@@ -68,6 +68,30 @@ func TestNormalizeRejectsConflictingIssueIdentity(t *testing.T) {
 	}
 }
 
+func TestNormalizeRejectsMultipleParents(t *testing.T) {
+	parent1, parent2, child := Reference{"1", "10"}, Reference{"2", "20"}, Reference{"1", "30"}
+	observations := []Observation{{parent1, child, Child}, {child, parent2, Parent}}
+	if _, err := Normalize("github", time.Now(), observations); err != ErrInvalid {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestNormalizeRejectsHierarchyCycles(t *testing.T) {
+	a, b, c := Reference{"1", "10"}, Reference{"1", "20"}, Reference{"1", "30"}
+	chain := []Observation{{a, b, Child}, {b, c, Child}}
+	if _, err := Normalize("github", time.Now(), chain); err != nil {
+		t.Fatalf("valid chain: %v", err)
+	}
+	for _, observations := range [][]Observation{
+		{{a, b, Child}, {b, a, Child}},
+		{{a, b, Child}, {b, c, Child}, {c, a, Child}},
+	} {
+		if _, err := Normalize("github", time.Now(), observations); err != ErrInvalid {
+			t.Fatalf("cycle: %v", err)
+		}
+	}
+}
+
 func TestNormalizeRejectsOutOfRangeUTCTime(t *testing.T) {
 	for _, value := range []time.Time{
 		time.Date(0, 12, 31, 0, 0, 0, 0, time.UTC),
