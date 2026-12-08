@@ -140,7 +140,7 @@ func New(c Config) (*Client, error) {
 	}
 	seen := map[int]bool{}
 	for _, number := range c.Projects {
-		if number <= 0 || seen[number] {
+		if number <= 0 || int64(number) > 2147483647 || seen[number] {
 			return nil, &Error{Code: "GH_SCOPE_INVALID"}
 		}
 		seen[number] = true

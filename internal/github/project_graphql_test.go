@@ -5,9 +5,23 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
+
+func TestProjectScopeRejectsNumbersOutsideGraphQLInt(t *testing.T) {
+	maximum := int64(2147483647)
+	if _, err := New(Config{Host: "github.com", Owner: "example", OwnerType: "user", Projects: []int{int(maximum)}}); err != nil {
+		t.Fatal("maximum rejected", err)
+	}
+	if strconv.IntSize < 64 {
+		t.Skip("out-of-range value cannot be represented by int")
+	}
+	if _, err := New(Config{Host: "github.com", Owner: "example", OwnerType: "user", Projects: []int{int(maximum + 1)}}); code(err) != "GH_SCOPE_INVALID" {
+		t.Fatal("out-of-range project accepted", err)
+	}
+}
 
 func TestProjectSchemaQueryIsBoundedToConfiguredProject(t *testing.T) {
 	c, err := newTestClient(Config{Host: "github.com", Owner: "example", OwnerType: "user", Projects: []int{7}})

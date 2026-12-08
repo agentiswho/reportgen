@@ -17,12 +17,12 @@
       "projects": {"type": "array", "maxItems": 1000, "items": {"$ref": "#/$defs/project"}}
     }},
     "project_contexts": {"type": "array", "maxItems": 1000, "items": {"type": "object", "additionalProperties": false, "required": ["id"], "properties": {
-      "id": {"$ref": "#/$defs/id"}, "name": {"type": "string", "minLength": 1, "maxLength": 200}, "repositories": {"$ref": "#/$defs/strings"}, "project_numbers": {"type": "array", "uniqueItems": true, "items": {"type": "integer", "minimum": 1}}, "default_brand": {"$ref": "#/$defs/id"}
+      "id": {"$ref": "#/$defs/id"}, "name": {"type": "string", "minLength": 1, "maxLength": 200}, "repositories": {"$ref": "#/$defs/strings"}, "project_numbers": {"type": "array", "uniqueItems": true, "items": {"type": "integer", "minimum": 1, "maximum": 2147483647}}, "default_brand": {"$ref": "#/$defs/id"}
     }}},
     "mapping": {"type": "object", "additionalProperties": false, "properties": {
       "default_project_fields": {"$ref": "#/$defs/fields"},
       "issue_type_fallback": {"type": "object", "maxProperties": 1000, "propertyNames": {"type": "string", "minLength": 1, "maxLength": 512}, "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 256}},
-      "project_overrides": {"type": "array", "maxItems": 1000, "items": {"type": "object", "additionalProperties": false, "required": ["owner", "number", "fields"], "properties": {"owner": {"$ref": "#/$defs/id"}, "number": {"type": "integer", "minimum": 1}, "fields": {"$ref": "#/$defs/fields"}}}},
+      "project_overrides": {"type": "array", "maxItems": 1000, "items": {"type": "object", "additionalProperties": false, "required": ["owner", "number", "fields"], "properties": {"owner": {"$ref": "#/$defs/id"}, "number": {"type": "integer", "minimum": 1, "maximum": 2147483647}, "fields": {"$ref": "#/$defs/fields"}}}},
       "statuses": {"type": "object", "additionalProperties": false, "properties": {"backlog": {"$ref": "#/$defs/strings"}, "active": {"$ref": "#/$defs/strings"}, "review": {"$ref": "#/$defs/strings"}, "completed": {"$ref": "#/$defs/strings"}, "cancelled": {"$ref": "#/$defs/strings"}}}
     }},
     "analytics": {"type": "object", "additionalProperties": false, "properties": {
@@ -36,7 +36,7 @@
   "$defs": {
     "id": {"type": "string", "minLength": 1, "maxLength": 100, "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"},
     "strings": {"type": "array", "maxItems": 1000, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 200}},
-    "project": {"type": "object", "additionalProperties": false, "required": ["owner", "owner_type", "number"], "properties": {"owner": {"$ref": "#/$defs/id"}, "owner_type": {"enum": ["user", "organization"]}, "number": {"type": "integer", "minimum": 1}, "required": {"type": "boolean"}}},
+    "project": {"type": "object", "additionalProperties": false, "required": ["owner", "owner_type", "number"], "properties": {"owner": {"$ref": "#/$defs/id"}, "owner_type": {"enum": ["user", "organization"]}, "number": {"type": "integer", "minimum": 1, "maximum": 2147483647}, "required": {"type": "boolean"}}},
     "selector": {"type": "object", "additionalProperties": false, "minProperties": 1, "properties": {"id": {"type": "string", "minLength": 1, "maxLength": 200}, "name": {"type": "string", "minLength": 1, "maxLength": 200}}},
     "fields": {"type": "object", "additionalProperties": false, "properties": {
       "status": {"$ref": "#/$defs/selector"}, "priority": {"$ref": "#/$defs/selector"}, "story_points": {"$ref": "#/$defs/selector"}, "estimated_hours": {"$ref": "#/$defs/selector"}, "allocated_hours": {"$ref": "#/$defs/selector"}, "actual_hours": {"$ref": "#/$defs/selector"}, "remaining_hours": {"$ref": "#/$defs/selector"}, "start_date": {"$ref": "#/$defs/selector"}, "target_date": {"$ref": "#/$defs/selector"}, "actual_start": {"$ref": "#/$defs/selector"}, "actual_end": {"$ref": "#/$defs/selector"}, "iteration": {"$ref": "#/$defs/selector"}, "progress": {"$ref": "#/$defs/selector"}
