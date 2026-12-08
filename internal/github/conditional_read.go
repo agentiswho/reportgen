@@ -6,7 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"net/http"
+	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -53,11 +56,28 @@ func copyConditionalResponse(response Response) Response {
 
 func conditionalAttempt(response Response) Response {
 	// Retain only operational evidence, never unverified source content.
-	evidence := Response{Status: response.Status, ExitCode: response.ExitCode, Duration: response.Duration, Capability: response.Capability, Retryable: response.Retryable, RetryAfter: response.RetryAfter, Partial: response.Partial, Headers: map[string]string{}}
-	for _, key := range []string{"Retry-After", "X-RateLimit-Remaining", "X-RateLimit-Reset", "X-RateLimit-Resource"} {
-		if value := response.Headers[key]; value != "" {
+	evidence := Response{Status: response.Status, ExitCode: response.ExitCode, Duration: response.Duration, Capability: Unknown, Retryable: response.Retryable, RetryAfter: response.RetryAfter, Partial: response.Partial, Headers: map[string]string{}}
+	switch response.Capability {
+	case Supported, Unsupported, PermissionDenied, Disabled, Unknown:
+		evidence.Capability = response.Capability
+	}
+	for _, key := range []string{"Retry-After", "X-RateLimit-Remaining", "X-RateLimit-Reset"} {
+		value := response.Headers[key]
+		if value == "" || len(value) > 20 {
+			continue
+		}
+		if number, err := strconv.ParseUint(value, 10, 63); err == nil && strconv.FormatUint(number, 10) == value {
 			evidence.Headers[key] = value
 		}
+	}
+	if value := response.Headers["Retry-After"]; len(value) == len(http.TimeFormat) {
+		if parsed, err := time.Parse(http.TimeFormat, value); err == nil && parsed.UTC().Format(http.TimeFormat) == value {
+			evidence.Headers["Retry-After"] = value
+		}
+	}
+	switch resource := response.Headers["X-RateLimit-Resource"]; resource {
+	case "core", "search", "graphql", "integration_manifest", "source_import", "code_scanning_upload", "actions_runner_registration", "scim", "dependency_snapshots", "code_search":
+		evidence.Headers["X-RateLimit-Resource"] = resource
 	}
 	if response.RateLimitReset != nil {
 		reset := *response.RateLimitReset

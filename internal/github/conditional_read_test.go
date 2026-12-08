@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -144,6 +145,48 @@ func TestConditionalReadEvidenceOnErrors(t *testing.T) {
 	})
 	if err == nil || len(result.Attempts) != 1 || len(result.Attempts[0].Body) != 0 || len(result.Response.Body) != 0 {
 		t.Fatal("unverified source body exposed", err)
+	}
+}
+
+func TestConditionalAttemptDropsUntrustedHeaderText(t *testing.T) {
+	const sentinel = "synthetic private header content"
+	response := Response{Headers: map[string]string{
+		"Retry-After": sentinel, "X-RateLimit-Remaining": sentinel,
+		"X-RateLimit-Reset": sentinel, "X-RateLimit-Resource": sentinel,
+	}}
+	evidence := conditionalAttempt(response)
+	for _, value := range evidence.Headers {
+		if strings.Contains(value, sentinel) {
+			t.Fatal("untrusted header retained in attempt evidence")
+		}
+	}
+	response.Headers = map[string]string{"Retry-After": "5", "X-RateLimit-Remaining": "7", "X-RateLimit-Reset": "1700000000", "X-RateLimit-Resource": "core"}
+	evidence = conditionalAttempt(response)
+	for key, value := range response.Headers {
+		if evidence.Headers[key] != value {
+			t.Fatalf("valid operational evidence %s lost", key)
+		}
+	}
+	response.Headers = map[string]string{"Retry-After": "Sun, 04 Jan 2026 00:00:00 GMT", "X-RateLimit-Remaining": "3secret", "X-RateLimit-Reset": "18446744073709551616", "X-RateLimit-Resource": "synthetic_private_value"}
+	evidence = conditionalAttempt(response)
+	if evidence.Headers["Retry-After"] != response.Headers["Retry-After"] || len(evidence.Headers) != 1 {
+		t.Fatal("invalid evidence retained or valid retry date lost")
+	}
+}
+
+func TestConditionalAttemptRejectsUntrustedCapability(t *testing.T) {
+	c, req := conditionalFixtureClient(t)
+	const sentinel = "synthetic private source text"
+	result, err := c.conditionalRead(context.Background(), conditionalWorkspace, "100", "101", req, nil, verifyConditionalFixture, func(context.Context, Request) (Response, error) {
+		return Response{Status: 200, Capability: Capability(sentinel), Body: []byte(`{"id":999}`)}, nil
+	})
+	if err == nil || len(result.Attempts) != 1 || result.Attempts[0].Capability != Unknown {
+		t.Fatal("invalid capability retained in error evidence")
+	}
+	for _, capability := range []Capability{Supported, Unsupported, PermissionDenied, Disabled, Unknown} {
+		if conditionalAttempt(Response{Capability: capability}).Capability != capability {
+			t.Fatal("known capability lost")
+		}
 	}
 }
 
