@@ -230,9 +230,10 @@ func beginIssueSyncMode(ctx context.Context, opts Options, repo string, startedA
 	if !validIssueSyncMode(requested) || !ok || !sourceOK || !receivedOK || sourceDate.Nanosecond() != 0 || overlap <= 0 || overlap > 24*time.Hour || started.Before(received) || started.Sub(received) > 5*time.Minute {
 		return syncIssuePlan{}, failure("SOURCE_INVALID")
 	}
-	// Subtract one second for the precision of HTTP Date. The authenticated
-	// source's time was observed before collection, so this is conservative
-	// even when the local wall clock differs from GitHub's clock.
+	// Subtract one second for the precision of the supplied source clock. This
+	// cutoff is safe only when this one-second margin and the later overlap
+	// cover a proven bound on source timestamp skew, precision and latency.
+	// An HTTP Date header alone proves no such bound and cannot authorize wiring.
 	cutoff := sourceDate.Add(-time.Second)
 	if cutoff.Year() < 1 {
 		return syncIssuePlan{}, failure("SOURCE_INVALID")
