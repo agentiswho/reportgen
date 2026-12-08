@@ -38,3 +38,4 @@ See [configuration](docs/configuration.md) for supported fields, precedence, sec
 See [workspaces](docs/workspaces.md) for local storage, recovery and platform limits.
 See [repository discovery](docs/repositories.md) for selection and dry-run behavior.
 See [issue collection](docs/issues.md) for authentication, completeness, snapshots and privacy defaults.
+See [component discovery](docs/component-discovery.md) for report component contracts and current renderer limitations.
