@@ -4,7 +4,10 @@ package workspace
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"sort"
 	"strings"
@@ -19,6 +22,15 @@ import (
 type timelineRefreshInput struct {
 	Changed, Active, Incomplete, Reconciliation []int
 	Limit                                       int
+	Cursor                                      *timelineRefreshCursor
+}
+
+// This internal continuation is not an authorization token. A caller must
+// still enforce policy and revalidate identity before executing any work.
+type timelineRefreshCursor struct {
+	WorkspaceID, SnapshotID, SelectionDigest string
+	ObservationSequence                      int64
+	After                                    int
 }
 
 type timelineRefreshItem struct {
@@ -32,6 +44,7 @@ type timelineRefreshPlan struct {
 	Items                   []timelineRefreshItem
 	HasMore                 bool
 	Coverage                string
+	Next                    *timelineRefreshCursor
 }
 
 // planTimelineRefresh is a trusted in-process planning primitive. It performs
@@ -40,8 +53,18 @@ type timelineRefreshPlan struct {
 // repository and issue identity before collection and persistence. The saved
 // snapshot pin is evidence of selection, not a guarantee of current access.
 func planTimelineRefresh(ctx context.Context, opts Options, repo string, input timelineRefreshInput) (timelineRefreshPlan, error) {
-	if input.Limit < 1 || input.Limit > 500 || len(input.Changed)+len(input.Active)+len(input.Incomplete)+len(input.Reconciliation) > 4000 || opts.Principal == nil {
+	if err := ctx.Err(); err != nil {
+		return timelineRefreshPlan{}, err
+	}
+	if input.Limit < 1 || input.Limit > 500 || opts.Principal == nil {
 		return timelineRefreshPlan{}, failure("SOURCE_INVALID")
+	}
+	total := 0
+	for _, count := range []int{len(input.Changed), len(input.Active), len(input.Incomplete), len(input.Reconciliation)} {
+		if count > 4000-total {
+			return timelineRefreshPlan{}, failure("SOURCE_INVALID")
+		}
+		total += count
 	}
 	reasons := make(map[int][]string)
 	for _, group := range []struct {
@@ -50,6 +73,9 @@ func planTimelineRefresh(ctx context.Context, opts Options, repo string, input t
 	}{{"changed", input.Changed}, {"active", input.Active}, {"incomplete", input.Incomplete}, {"reconciliation", input.Reconciliation}} {
 		seen := map[int]bool{}
 		for _, number := range group.ids {
+			if err := ctx.Err(); err != nil {
+				return timelineRefreshPlan{}, err
+			}
 			if number < 1 || int64(number) > 2147483647 {
 				return timelineRefreshPlan{}, failure("SOURCE_INVALID")
 			}
@@ -64,6 +90,28 @@ func planTimelineRefresh(ctx context.Context, opts Options, repo string, input t
 		numbers = append(numbers, number)
 	}
 	sort.Ints(numbers)
+	type selectedCandidate struct {
+		Number  int      `json:"number"`
+		Reasons []string `json:"reasons"`
+	}
+	selected := make([]selectedCandidate, 0, len(numbers))
+	for _, number := range numbers {
+		selected = append(selected, selectedCandidate{number, reasons[number]})
+	}
+	encoded, err := json.Marshal(selected)
+	if err != nil {
+		return timelineRefreshPlan{}, failure("SOURCE_INVALID")
+	}
+	digest := sha256.Sum256(encoded)
+	selectionDigest := hex.EncodeToString(digest[:])
+	after := 0
+	if input.Cursor != nil {
+		after = input.Cursor.After
+		position := sort.SearchInts(numbers, after)
+		if after <= 0 || position >= len(numbers) || numbers[position] != after || input.Cursor.SelectionDigest != selectionDigest {
+			return timelineRefreshPlan{}, failure("SOURCE_CURSOR_MISMATCH")
+		}
+	}
 	s, err := openIssueStoreMode(ctx, opts, false, false)
 	if err != nil {
 		return timelineRefreshPlan{}, err
@@ -111,10 +159,17 @@ func planTimelineRefresh(ctx context.Context, opts Options, repo string, input t
 			return timelineRefreshPlan{}, failure("DATABASE_ERROR")
 		}
 	}
-	plan := timelineRefreshPlan{WorkspaceID: s.id, SnapshotID: snapshot, ObservationSequence: sequence, Items: []timelineRefreshItem{}, HasMore: len(numbers) > input.Limit, Coverage: "selection_only"}
+	if input.Cursor != nil && (input.Cursor.WorkspaceID != s.id || input.Cursor.SnapshotID != snapshot || input.Cursor.ObservationSequence != sequence) {
+		return timelineRefreshPlan{}, failure("SOURCE_SNAPSHOT_CHANGED")
+	}
+	remaining := len(numbers) - sort.Search(len(numbers), func(i int) bool { return numbers[i] > after })
+	plan := timelineRefreshPlan{WorkspaceID: s.id, SnapshotID: snapshot, ObservationSequence: sequence, Items: []timelineRefreshItem{}, HasMore: remaining > input.Limit, Coverage: "selection_only"}
 	// Validate every supplied candidate, including those past the output limit,
 	// before returning any partial plan. The snapshot/number index bounds each read.
 	for _, number := range numbers {
+		if err := ctx.Err(); err != nil {
+			return timelineRefreshPlan{}, err
+		}
 		rows, err := tx.QueryContext(ctx, `SELECT CASE WHEN typeof(i.issue_id)='text' AND length(CAST(i.issue_id AS BLOB))<=19 THEN i.issue_id END,CASE WHEN typeof(e.repository_id)='text' AND length(CAST(e.repository_id AS BLOB))<=19 THEN e.repository_id END,CASE WHEN typeof(e.number)='integer' THEN e.number END FROM issue_snapshot_items i LEFT JOIN issue_entities e ON e.id=i.issue_id WHERE i.snapshot_id=? AND i.number=? LIMIT 2`, snapshot, number)
 		if err != nil {
 			return timelineRefreshPlan{}, sqliteError(err)
@@ -145,9 +200,15 @@ func planTimelineRefresh(ctx context.Context, opts Options, repo string, input t
 		if !validIssueID(issueID) || entityRepo != repoID || entityNumber != number {
 			return timelineRefreshPlan{}, failure("SOURCE_INCONSISTENT")
 		}
-		if len(plan.Items) < input.Limit {
+		if number > after && len(plan.Items) < input.Limit {
 			plan.Items = append(plan.Items, timelineRefreshItem{Scope: events.Scope{Host: s.scope.Host, Owner: s.scope.Owner, Repository: strings.ToLower(repo), RepositoryID: repoID, IssueID: issueID, IssueNumber: number}, Reasons: append([]string(nil), reasons[number]...)})
 		}
+	}
+	if plan.HasMore {
+		plan.Next = &timelineRefreshCursor{WorkspaceID: s.id, SnapshotID: snapshot, ObservationSequence: sequence, SelectionDigest: selectionDigest, After: plan.Items[len(plan.Items)-1].Scope.IssueNumber}
+	}
+	if err := ctx.Err(); err != nil {
+		return timelineRefreshPlan{}, err
 	}
 	if err = tx.Commit(); err != nil {
 		return timelineRefreshPlan{}, sqliteError(err)

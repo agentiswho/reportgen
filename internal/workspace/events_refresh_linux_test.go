@@ -4,6 +4,7 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -49,6 +50,78 @@ func TestTimelineRefreshSelectsOnlyExplicitRetainedIssues(t *testing.T) {
 	next, err := planTimelineRefresh(ctx, opts, "app", input)
 	if err != nil || next.ObservationSequence <= plan.ObservationSequence || next.SnapshotID == plan.SnapshotID {
 		t.Fatal("selection was not pinned to its observation", err)
+	}
+}
+
+func TestTimelineRefreshContinuationPinsSelectionAndObservation(t *testing.T) {
+	cleanConfigEnvironment(t)
+	ctx := context.Background()
+	dir := privateDir(t)
+	if _, err := Initialize(ctx, Options{Path: dir, Owner: "example", OwnerType: "organization", Repositories: []string{"app"}}); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}
+	snapshot := issueSnapshot("label")
+	second := snapshot.Issues[0]
+	second.ID, second.Number = "2", 11
+	third := snapshot.Issues[0]
+	third.ID, third.Number = "3", 12
+	snapshot.Issues = append(snapshot.Issues, second, third)
+	if _, err := SaveIssues(ctx, opts, snapshot, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	input := timelineRefreshInput{Changed: []int{12, 10, 11}, Active: []int{11}, Limit: 2}
+	first, err := planTimelineRefresh(ctx, opts, "app", input)
+	if err != nil || first.Next == nil || len(first.Items) != 2 || !first.HasMore {
+		t.Fatal("missing first continuation", err)
+	}
+	input.Cursor = first.Next
+	last, err := planTimelineRefresh(ctx, opts, "app", input)
+	if err != nil || last.Next != nil || last.HasMore || len(last.Items) != 1 || last.Items[0].Scope.IssueNumber != 12 || last.ObservationSequence != first.ObservationSequence {
+		t.Fatal("incorrect next page", err)
+	}
+	numbers := []int{}
+	for _, item := range append(append([]timelineRefreshItem(nil), first.Items...), last.Items...) {
+		numbers = append(numbers, item.Scope.IssueNumber)
+	}
+	if !reflect.DeepEqual(numbers, []int{10, 11, 12}) {
+		t.Fatal("continuation repeated or skipped an issue", numbers)
+	}
+	changed := input
+	changed.Active = []int{10}
+	if got, err := planTimelineRefresh(ctx, opts, "app", changed); Code(err) != "SOURCE_CURSOR_MISMATCH" || len(got.Items) != 0 {
+		t.Fatal("changed selection accepted", err)
+	}
+	invalid := *first.Next
+	invalid.After = 99
+	changed = input
+	changed.Cursor = &invalid
+	if got, err := planTimelineRefresh(ctx, opts, "app", changed); Code(err) != "SOURCE_CURSOR_MISMATCH" || len(got.Items) != 0 {
+		t.Fatal("invalid cursor accepted", err)
+	}
+	for _, mutate := range []func(*timelineRefreshCursor){
+		func(c *timelineRefreshCursor) { c.WorkspaceID = "other" },
+		func(c *timelineRefreshCursor) { c.SnapshotID = "other" },
+		func(c *timelineRefreshCursor) { c.ObservationSequence++ },
+	} {
+		cursor := *first.Next
+		mutate(&cursor)
+		bad := input
+		bad.Cursor = &cursor
+		if got, err := planTimelineRefresh(ctx, opts, "app", bad); Code(err) != "SOURCE_SNAPSHOT_CHANGED" || len(got.Items) != 0 {
+			t.Fatal("wrong cursor binding accepted", err)
+		}
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if got, err := planTimelineRefresh(canceled, opts, "app", input); !errors.Is(err, context.Canceled) || len(got.Items) != 0 {
+		t.Fatal("canceled continuation returned a plan", err)
+	}
+	if _, err = SaveIssues(ctx, opts, snapshot, time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := planTimelineRefresh(ctx, opts, "app", input); Code(err) != "SOURCE_SNAPSHOT_CHANGED" || len(got.Items) != 0 {
+		t.Fatal("stale observation accepted", err)
 	}
 }
 
