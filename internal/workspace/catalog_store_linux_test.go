@@ -7,8 +7,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,6 +25,60 @@ func catalogScope() catalogs.Scope {
 }
 func labelCatalog() catalogs.Snapshot {
 	return catalogs.Snapshot{Kind: github.CatalogLabels, Repository: issues.Repository{ID: "101", Owner: "example", Name: "app"}, Status: "pages_complete", Consistency: "non_atomic", Labels: []catalogs.Label{{ID: "node:labelA", Name: "Old", Color: "ffffff"}, {ID: "node:labelB", Name: "Unused", Color: "000000"}}}
+}
+
+type largeCatalogSource struct{ calls int }
+
+func (*largeCatalogSource) Host() string { return "github.com" }
+func (s *largeCatalogSource) CatalogGraphQL(_ context.Context, req github.CatalogRequest) (github.Response, error) {
+	page := s.calls
+	if page >= 30 || page == 0 && req.After != "" || page > 0 && req.After != strconv.Itoa(page) {
+		return github.Response{}, fmt.Errorf("invalid fixture pagination")
+	}
+	s.calls++
+	var body strings.Builder
+	fmt.Fprintf(&body, `{"viewer":{"databaseId":100},"repository":{"databaseId":101,"name":"app","nameWithOwner":"example/app","owner":{"login":"example"},"catalog":{"pageInfo":{"hasNextPage":%t,"endCursor":%q},"nodes":[`, page < 29, strconv.Itoa(page+1))
+	description := strings.Repeat("a", 4096)
+	for i := 0; i < 100; i++ {
+		if i > 0 {
+			body.WriteByte(',')
+		}
+		id := page*100 + i
+		fmt.Fprintf(&body, `{"id":"label%d","name":"name%d","color":"ffffff","description":"%s","isDefault":false,"createdAt":null,"updatedAt":null}`, id, id, description)
+	}
+	body.WriteString(`]}}}`)
+	return github.Response{Status: 200, Body: []byte(body.String())}, nil
+}
+
+func TestLargeCatalogCollectorNormalizesAndPersists(t *testing.T) {
+	cleanConfigEnvironment(t)
+	ctx := context.Background()
+	dir := privateDir(t)
+	if _, err := Initialize(ctx, Options{Path: dir, Owner: "example", OwnerType: "organization", Repositories: []string{"app"}}); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}
+	if _, err := SaveIssues(ctx, opts, issueSnapshot("label"), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	source := &largeCatalogSource{}
+	collected, err := catalogs.Collect(ctx, source, catalogScope(), "100", github.CatalogLabels)
+	if err != nil || source.calls != 30 || len(collected.Labels) != 3000 {
+		t.Fatal("collection failed", err)
+	}
+	result, err := SaveCatalog(ctx, opts, catalogScope(), collected, time.Now())
+	if err != nil || result.Count != 3000 || result.SnapshotID == "" {
+		t.Fatal("valid catalog could not be persisted", err)
+	}
+	store, err := openIssueStore(ctx, opts, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	var size int
+	if err = store.db.db.QueryRowContext(ctx, `SELECT length(content_json) FROM catalog_snapshots WHERE id=?`, result.SnapshotID).Scan(&size); err != nil || size <= 11<<20 || size >= 64<<20 {
+		t.Fatal("wrong stored size", err)
+	}
 }
 
 func TestCatalogReuseRejectsCorruptRetainedContentAndRollsBack(t *testing.T) {

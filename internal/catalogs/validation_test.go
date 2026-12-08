@@ -2,10 +2,48 @@ package catalogs
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/agentiswho/reportgen/internal/github"
+	"github.com/agentiswho/reportgen/internal/issues"
 )
+
+func TestNormalizeUsesActualJSONSize(t *testing.T) {
+	for _, tc := range []struct {
+		name, description string
+		count             int
+		wantOK            bool
+	}{
+		{"valid ASCII", strings.Repeat("a", 4096), 3000, true},
+		{"escaped oversized", strings.Repeat("\x01", 4096), 2731, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := Snapshot{Kind: github.CatalogLabels, Repository: issues.Repository{ID: "101", Owner: "example", Name: "app"}, Status: "pages_complete", Consistency: "non_atomic", Labels: make([]Label, tc.count)}
+			for i := range s.Labels {
+				s.Labels[i] = Label{ID: fmt.Sprintf("node:id%d", i), Name: fmt.Sprintf("label%d", i), Color: "ffffff", Description: &tc.description}
+			}
+			if tc.wantOK {
+				raw, err := json.Marshal(s)
+				if err != nil || len(raw) > 64<<20 {
+					t.Fatal("test fixture exceeds actual limit", err)
+				}
+			}
+			got, err := Normalize(s, scope())
+			if tc.wantOK && (err != nil || len(got.Labels) != tc.count) {
+				t.Fatal("valid catalog rejected", err)
+			}
+			if !tc.wantOK {
+				problem, ok := err.(*Error)
+				if !ok || problem.Code != "SOURCE_LIMIT" {
+					t.Fatal("oversized catalog accepted", err)
+				}
+			}
+		})
+	}
+}
 
 func TestNormalizeDetachesAndRejectsInvalidEvidence(t *testing.T) {
 	source, err := Collect(context.Background(), &fakeSource{pages: []github.Response{pageFixture(labelA+","+labelB, false, "")}}, scope(), "100", github.CatalogLabels)

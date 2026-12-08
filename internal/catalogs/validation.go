@@ -48,7 +48,40 @@ func Normalize(input Snapshot, scope Scope) (Snapshot, error) {
 	seen := map[string]bool{}
 	names := map[string]bool{}
 	numbers := map[int]bool{}
-	size := 0
+	// Start with the exact envelope (including nil versus empty slices), then
+	// count each independently encoded item and separator before ever encoding
+	// the full catalog. Each item has already-bounded fields.
+	empty := input
+	if empty.Labels != nil {
+		empty.Labels = []Label{}
+	}
+	if empty.IssueTypes != nil {
+		empty.IssueTypes = []IssueType{}
+	}
+	if empty.Milestones != nil {
+		empty.Milestones = []Milestone{}
+	}
+	envelope, err := json.Marshal(empty)
+	if err != nil || len(envelope) > 64<<20 {
+		return Snapshot{}, fail("SOURCE_LIMIT")
+	}
+	size, items := len(envelope), 0
+	account := func(item any) bool {
+		encoded, err := json.Marshal(item)
+		if err != nil {
+			return false
+		}
+		separator := 0
+		if items != 0 {
+			separator = 1
+		}
+		if size > 64<<20-separator || len(encoded) > (64<<20)-size-separator {
+			return false
+		}
+		size += len(encoded) + separator
+		items++
+		return true
+	}
 	for _, v := range input.Labels {
 		if !nodeID(v.ID) || seen[v.ID] || !textOK(v.Name, 512, false) || names[strings.ToLower(v.Name)] || !textOK(v.Color, 32, true) || !optionalText(v.Description, 4096) {
 			return Snapshot{}, fail("SOURCE_INVALID")
@@ -70,11 +103,7 @@ func Normalize(input Snapshot, scope Scope) (Snapshot, error) {
 				return Snapshot{}, fail("SOURCE_INCONSISTENT")
 			}
 		}
-		size += 6*(len(v.ID)+len(v.Name)+len(v.Color)) + 256
-		if v.Description != nil {
-			size += 6 * len(*v.Description)
-		}
-		if size > 64<<20 {
+		if !account(v) {
 			return Snapshot{}, fail("SOURCE_LIMIT")
 		}
 	}
@@ -83,11 +112,7 @@ func Normalize(input Snapshot, scope Scope) (Snapshot, error) {
 			return Snapshot{}, fail("SOURCE_INVALID")
 		}
 		seen[v.ID] = true
-		size += 6*(len(v.ID)+len(v.Name)+len(v.Color)) + 256
-		if v.Description != nil {
-			size += 6 * len(*v.Description)
-		}
-		if size > 64<<20 {
+		if !account(v) {
 			return Snapshot{}, fail("SOURCE_LIMIT")
 		}
 	}
@@ -116,11 +141,7 @@ func Normalize(input Snapshot, scope Scope) (Snapshot, error) {
 		if _, ok = optionalTime(v.DueOn); !ok {
 			return Snapshot{}, fail("SOURCE_INVALID")
 		}
-		size += 6*(len(v.ID)+len(v.Title)) + 512
-		if v.Description != nil {
-			size += 6 * len(*v.Description)
-		}
-		if size > 64<<20 {
+		if !account(v) {
 			return Snapshot{}, fail("SOURCE_LIMIT")
 		}
 	}
@@ -148,5 +169,9 @@ func Normalize(input Snapshot, scope Scope) (Snapshot, error) {
 	sort.Slice(out.Labels, func(i, j int) bool { return out.Labels[i].ID < out.Labels[j].ID })
 	sort.Slice(out.IssueTypes, func(i, j int) bool { return out.IssueTypes[i].ID < out.IssueTypes[j].ID })
 	sort.Slice(out.Milestones, func(i, j int) bool { return out.Milestones[i].ID < out.Milestones[j].ID })
+	canonical, err := json.Marshal(out)
+	if err != nil || len(canonical) > 64<<20 {
+		return Snapshot{}, fail("SOURCE_LIMIT")
+	}
 	return out, nil
 }
