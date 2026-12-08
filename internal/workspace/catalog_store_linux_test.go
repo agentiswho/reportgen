@@ -5,6 +5,7 @@ package workspace
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,19 +13,177 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/agentiswho/reportgen/internal/catalogs"
 	"github.com/agentiswho/reportgen/internal/github"
 	"github.com/agentiswho/reportgen/internal/issues"
+	"modernc.org/sqlite"
 )
+
+var catalogCancelRegistration sync.Once
+var catalogCancelRegistrationErr error
+var catalogCancelCallback atomic.Pointer[context.CancelFunc]
+
+type cancelAtCommitBoundary struct {
+	context.Context
+	cancel context.CancelFunc
+}
+
+type failedCatalogCommit struct{ err error }
+
+func (f failedCatalogCommit) ExecContext(ctx context.Context, query string, _ ...any) (sql.Result, error) {
+	if ctx.Err() != nil || ctx.Done() != nil || query != "COMMIT" {
+		return nil, errors.New("commit inherited cancellation")
+	}
+	return nil, f.err
+}
+func (c cancelAtCommitBoundary) Err() error {
+	err := c.Context.Err()
+	if err == nil {
+		c.cancel()
+	}
+	return err
+}
+
+func TestCatalogCommitPreservesSuccessAfterCancellationDecision(t *testing.T) {
+	cleanConfigEnvironment(t)
+	base := context.Background()
+	dir := privateDir(t)
+	if _, err := Initialize(base, Options{Path: dir, Owner: "example", OwnerType: "organization", Repositories: []string{"app"}}); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}
+	store, err := openIssueStore(base, opts, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	conn, err := store.db.db.Conn(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err = conn.ExecContext(base, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	defer conn.ExecContext(base, "ROLLBACK")
+	if _, err = conn.ExecContext(base, `INSERT INTO issue_labels(id) VALUES('node:commitBoundary')`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(base)
+	defer cancel()
+	started, err := commitCatalog(cancelAtCommitBoundary{Context: ctx, cancel: cancel}, conn)
+	if !started || err != nil || !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatal("commit result lost after cancellation", err)
+	}
+	var count int
+	if err = conn.QueryRowContext(base, `SELECT count(*) FROM issue_labels WHERE id='node:commitBoundary'`).Scan(&count); err != nil || count != 1 {
+		t.Fatal("commit did not persist", err)
+	}
+}
+
+func TestCatalogCommitPreservesFailureAfterCancellationDecision(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	commitFailure := errors.New("synthetic commit failure")
+	started, err := commitCatalog(cancelAtCommitBoundary{Context: ctx, cancel: cancel}, failedCatalogCommit{err: commitFailure})
+	if !started || !errors.Is(err, commitFailure) || !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatal("commit error was replaced by cancellation", err)
+	}
+}
 
 func catalogScope() catalogs.Scope {
 	return catalogs.Scope{Host: "github.com", Owner: "example", Repository: "app", RepositoryID: "101"}
 }
 func labelCatalog() catalogs.Snapshot {
 	return catalogs.Snapshot{Kind: github.CatalogLabels, Repository: issues.Repository{ID: "101", Owner: "example", Name: "app"}, Status: "pages_complete", Consistency: "non_atomic", Labels: []catalogs.Label{{ID: "node:labelA", Name: "Old", Color: "ffffff"}, {ID: "node:labelB", Name: "Unused", Color: "000000"}}}
+}
+
+func TestSaveCatalogCanceledContextReturnsContextErrorWithoutWrite(t *testing.T) {
+	cleanConfigEnvironment(t)
+	ctx := context.Background()
+	dir := privateDir(t)
+	if _, err := Initialize(ctx, Options{Path: dir, Owner: "example", OwnerType: "organization", Repositories: []string{"app"}}); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}
+	if _, err := SaveIssues(ctx, opts, issueSnapshot("label"), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if result, err := SaveCatalog(canceled, opts, catalogScope(), labelCatalog(), time.Now()); !errors.Is(err, context.Canceled) || result.SnapshotID != "" {
+		t.Fatal("cancellation was not preserved", err)
+	}
+	expired, release := context.WithDeadline(ctx, time.Unix(1, 0))
+	defer release()
+	if result, err := SaveCatalog(expired, opts, catalogScope(), labelCatalog(), time.Now()); !errors.Is(err, context.DeadlineExceeded) || result.SnapshotID != "" {
+		t.Fatal("deadline was not preserved", err)
+	}
+	store, err := openIssueStore(ctx, opts, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	for _, query := range []string{`SELECT count(*) FROM catalog_snapshots`, `SELECT count(*) FROM catalog_observations`, `SELECT count(*) FROM issue_labels WHERE id='node:labelB'`} {
+		var count int
+		if err = store.db.db.QueryRowContext(ctx, query).Scan(&count); err != nil || count != 0 {
+			t.Fatal("canceled operation wrote data", err)
+		}
+	}
+}
+
+func TestSaveCatalogCancellationDuringIdentityWriteRollsBack(t *testing.T) {
+	cleanConfigEnvironment(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	catalogCancelCallback.Store(&cancel)
+	defer catalogCancelCallback.Store(nil)
+	catalogCancelRegistration.Do(func() {
+		catalogCancelRegistrationErr = sqlite.RegisterScalarFunction("reportgen_test_cancel_catalog", 0, func(*sqlite.FunctionContext, []driver.Value) (driver.Value, error) {
+			if callback := catalogCancelCallback.Load(); callback != nil {
+				(*callback)()
+			}
+			return int64(0), nil
+		})
+	})
+	if catalogCancelRegistrationErr != nil {
+		t.Fatal(catalogCancelRegistrationErr)
+	}
+	dir := privateDir(t)
+	if _, err := Initialize(context.Background(), Options{Path: dir, Owner: "example", OwnerType: "organization", Repositories: []string{"app"}}); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}
+	if _, err := SaveIssues(context.Background(), opts, issueSnapshot("label"), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	store, err := openIssueStore(context.Background(), opts, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.db.db.Exec(`CREATE TRIGGER cancel_catalog AFTER INSERT ON issue_labels WHEN NEW.id='node:labelA' BEGIN SELECT reportgen_test_cancel_catalog(); END`); err != nil {
+		t.Fatal(err)
+	}
+	store.close()
+	if result, err := SaveCatalog(ctx, opts, catalogScope(), labelCatalog(), time.Now()); !errors.Is(err, context.Canceled) || result.SnapshotID != "" {
+		t.Fatal("write cancellation not preserved", err)
+	}
+	store, err = openIssueStore(context.Background(), opts, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	for _, q := range []string{`SELECT count(*) FROM catalog_snapshots`, `SELECT count(*) FROM catalog_observations`, `SELECT count(*) FROM issue_labels WHERE id IN ('node:labelA','node:labelB')`} {
+		var count int
+		if err = store.db.db.QueryRow(q).Scan(&count); err != nil || count != 0 {
+			t.Fatal("canceled transaction persisted data", err)
+		}
+	}
 }
 
 type largeCatalogSource struct{ calls int }

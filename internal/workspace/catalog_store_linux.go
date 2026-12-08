@@ -22,10 +22,27 @@ import (
 // prove its origin; only a trusted in-process adapter may call it after binding
 // the verified source principal and scope. Policy must be integrated before an
 // external or MCP adapter can expose it.
-func SaveCatalog(ctx context.Context, opts Options, scope catalogs.Scope, source catalogs.Snapshot, observedAt time.Time) (CatalogCollectionInfo, error) {
-	canonical, err := catalogs.Normalize(source, scope)
+func SaveCatalog(ctx context.Context, opts Options, scope catalogs.Scope, source catalogs.Snapshot, observedAt time.Time) (result CatalogCollectionInfo, err error) {
+	commitStarted := false
+	// SQL and workspace helpers may map context errors to local codes. Preserve
+	// the caller's context error on failure, but never turn a committed success
+	// into a cancellation after the transaction has completed.
+	defer func() {
+		if err != nil && !commitStarted {
+			if contextErr := ctx.Err(); contextErr != nil {
+				result, err = CatalogCollectionInfo{}, contextErr
+			}
+		}
+	}()
+	canonical, err := catalogs.NormalizeContext(ctx, source, scope)
 	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return CatalogCollectionInfo{}, err
+		}
 		return CatalogCollectionInfo{}, failure("SOURCE_INVALID")
+	}
+	if err := ctx.Err(); err != nil {
+		return CatalogCollectionInfo{}, err
 	}
 	observed := observedAt.UTC()
 	if observedAt.IsZero() || observed.Year() < 1 || observed.Year() > 9999 {
@@ -39,11 +56,18 @@ func SaveCatalog(ctx context.Context, opts Options, scope catalogs.Scope, source
 	if !strings.EqualFold(scope.Host, s.scope.Host) || !strings.EqualFold(scope.Owner, s.scope.Owner) || !s.allowed(issues.Repository{Owner: scope.Owner, Name: scope.Repository}) {
 		return CatalogCollectionInfo{}, failure("WORKSPACE_SCOPE_MISMATCH")
 	}
-	tx, err := s.db.db.BeginTx(ctx, nil)
+	// Hold the connection and control transaction cleanup explicitly. A
+	// database/sql Tx created with ctx can roll back asynchronously on cancel;
+	// closing the workspace VFS before that rollback ends races its file use.
+	tx, err := s.db.db.Conn(ctx)
 	if err != nil {
 		return CatalogCollectionInfo{}, sqliteError(err)
 	}
-	defer tx.Rollback()
+	defer tx.Close()
+	if _, err = tx.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return CatalogCollectionInfo{}, sqliteError(err)
+	}
+	defer tx.ExecContext(context.Background(), "ROLLBACK")
 	if err = s.checkScope(ctx, tx); err != nil {
 		return CatalogCollectionInfo{}, err
 	}
@@ -124,10 +148,27 @@ func SaveCatalog(ctx context.Context, opts Options, scope catalogs.Scope, source
 	if _, err = tx.ExecContext(ctx, `INSERT INTO catalog_observations(snapshot_id,observed_at) VALUES(?,?)`, snapshot, observed.Format(time.RFC3339Nano)); err != nil {
 		return CatalogCollectionInfo{}, sqliteError(err)
 	}
-	if err = tx.Commit(); err != nil {
+	commitStarted, err = commitCatalog(ctx, tx)
+	if err != nil {
+		if !commitStarted {
+			return CatalogCollectionInfo{}, err
+		}
 		return CatalogCollectionInfo{}, sqliteError(err)
 	}
 	return CatalogCollectionInfo{SnapshotID: snapshot, Reused: reused, Count: count, Status: canonical.Status, Consistency: canonical.Consistency}, nil
+}
+
+// commitCatalog is the cancellation decision boundary. Before it, cancellation
+// rolls back; after it, SQLite's configured busy_timeout bounds lock waiting
+// and the actual commit result is returned even if the caller cancels.
+func commitCatalog(ctx context.Context, tx interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	_, err := tx.ExecContext(context.Background(), "COMMIT")
+	return true, err
 }
 
 // CatalogCollectionSettings resolves a unique retained repository before any
@@ -166,7 +207,9 @@ func CatalogCollectionSettings(ctx context.Context, opts Options, repo string) (
 	return CatalogSettings{WorkspaceID: s.id, Scope: catalogs.Scope{Host: s.scope.Host, Owner: s.scope.Owner, Repository: strings.ToLower(repo), RepositoryID: repoID}}, nil
 }
 
-func uniqueCatalogRepository(ctx context.Context, tx *sql.Tx, owner, repo string) (string, error) {
+func uniqueCatalogRepository(ctx context.Context, tx interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, owner, repo string) (string, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT id FROM issue_repositories WHERE owner=? COLLATE NOCASE AND name=? COLLATE NOCASE LIMIT 2`, owner, repo)
 	if err != nil {
 		return "", sqliteError(err)

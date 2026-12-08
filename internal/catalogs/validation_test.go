@@ -3,13 +3,63 @@ package catalogs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/agentiswho/reportgen/internal/github"
 	"github.com/agentiswho/reportgen/internal/issues"
 )
+
+type cancelAtNormalizationCheck struct {
+	context.Context
+	cancel     context.CancelFunc
+	checks, at int
+}
+
+func (c *cancelAtNormalizationCheck) Err() error {
+	c.checks++
+	if c.checks == c.at {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
+func TestNormalizeContextCancelsDuringRecordProcessing(t *testing.T) {
+	for _, tc := range []struct {
+		kind  github.CatalogKind
+		nodes string
+	}{
+		{github.CatalogLabels, labelA + "," + labelB},
+		{github.CatalogIssueTypes, typeA + "," + typeB},
+		{github.CatalogMilestones, milestoneA + "," + milestoneB},
+	} {
+		t.Run(string(tc.kind), func(t *testing.T) {
+			input, err := Collect(context.Background(), &fakeSource{pages: []github.Response{pageFixture(tc.nodes, false, "")}}, scope(), "100", tc.kind)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			instrumented := &cancelAtNormalizationCheck{Context: ctx, cancel: cancel, at: 3}
+			got, err := NormalizeContext(instrumented, input, scope())
+			if !errors.Is(err, context.Canceled) || got.Status != "" || instrumented.checks != 3 {
+				t.Fatal("cancellation did not stop normalization", err)
+			}
+		})
+	}
+}
+
+func TestNormalizeContextPreservesDeadline(t *testing.T) {
+	ctx, cancel := context.WithDeadline(context.Background(), time.Unix(1, 0))
+	defer cancel()
+	got, err := NormalizeContext(ctx, Snapshot{}, scope())
+	if !errors.Is(err, context.DeadlineExceeded) || got.Status != "" {
+		t.Fatal("deadline hidden", err)
+	}
+}
 
 func TestNormalizeUsesActualJSONSize(t *testing.T) {
 	for _, tc := range []struct {
