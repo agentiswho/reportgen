@@ -12,9 +12,15 @@ import (
 type fakeSource struct {
 	pages []github.Response
 	calls []github.ProjectSchemaRequest
+	host  string
 }
 
-func (*fakeSource) Host() string { return "github.com" }
+func (f *fakeSource) Host() string {
+	if f.host != "" {
+		return f.host
+	}
+	return "github.com"
+}
 func (f *fakeSource) ProjectSchemaGraphQL(_ context.Context, r github.ProjectSchemaRequest) (github.Response, error) {
 	f.calls = append(f.calls, r)
 	if len(f.calls) > len(f.pages) {
@@ -37,6 +43,60 @@ func page(ownerType, owner, viewer, id, nodes string, next bool, cursor string) 
 
 const selectField = `{"__typename":"ProjectV2SingleSelectField","id":"fieldA","name":"Stage","dataType":"SINGLE_SELECT","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z","options":[{"id":"optionA","name":"Ready","color":"BLUE","description":""},{"id":"optionB","name":"Done","color":"GREEN","description":""}]}`
 const iterationField = `{"__typename":"ProjectV2IterationField","id":"fieldB","name":"Cycle","dataType":"ITERATION","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z","configuration":{"duration":14,"startDay":1,"iterations":[{"id":"iterA","title":"Current","startDate":"2026-01-01","duration":14}],"completedIterations":[{"id":"iterB","title":"Previous","startDate":"2025-12-18","duration":14}]}}`
+const multiField = `{"__typename":"ProjectV2MultiSelectField","id":"fieldC","name":"Tags","dataType":"MULTI_SELECT","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z","multiSelectOptions":[{"id":"optionZ","name":"Later","color":"BLUE","description":""},{"id":"optionA","name":"Now","color":"GREEN","description":"Synthetic"}]}`
+
+func TestCollectMultiSelectAndNormalize(t *testing.T) {
+	scope := Scope{Host: "github.com", Owner: "example", OwnerType: "user", Number: 7}
+	f := &fakeSource{pages: []github.Response{page("user", "example", "100", "projectA", "["+multiField+"]", false, "")}}
+	got, err := Collect(context.Background(), f, scope, "100")
+	if err != nil || got.Status != "complete" || len(got.Fields) != 1 || got.Fields[0].Type != "ProjectV2MultiSelectField" || len(got.Fields[0].Options) != 2 || got.Fields[0].Options[0].ID != "optionA" {
+		t.Fatalf("multi-select lost: %#v %v", got, err)
+	}
+	normalized, err := Normalize(got, scope)
+	if err != nil || len(normalized.Fields) != 1 || len(normalized.Fields[0].Options) != 2 || normalized.Fields[0].Options[1].ID != "optionZ" {
+		t.Fatalf("multi-select normalization: %v", err)
+	}
+	got.Fields[0].Options[0].Name = "changed"
+	if normalized.Fields[0].Options[0].Name != "Now" {
+		t.Fatal("normalization did not detach options")
+	}
+	for _, node := range []string{
+		strings.Replace(multiField, `"MULTI_SELECT"`, `"SINGLE_SELECT"`, 1),
+		strings.Replace(multiField, `"multiSelectOptions":[`, `"missing":[`, 1),
+		strings.Replace(multiField, `"id":"optionZ"`, `"id":"optionA"`, 1),
+		strings.Replace(multiField, `"description":"Synthetic"`, `"description":null`, 1),
+	} {
+		f := &fakeSource{pages: []github.Response{page("user", "example", "100", "projectA", "["+node+"]", false, "")}}
+		if _, err := Collect(context.Background(), f, scope, "100"); err == nil {
+			t.Fatal("invalid multi-select accepted")
+		}
+	}
+}
+
+func TestLegacyMultiSelectRemainsPartial(t *testing.T) {
+	legacy := strings.Replace(multiField, `,"multiSelectOptions":[{"id":"optionZ","name":"Later","color":"BLUE","description":""},{"id":"optionA","name":"Now","color":"GREEN","description":"Synthetic"}]`, "", 1)
+	response := page("user", "example", "100", "projectA", "["+legacy+"]", false, "")
+	response.Body = []byte(strings.ReplaceAll(string(response.Body), "github.com", "github.example"))
+	scope := Scope{Host: "github.example", Owner: "example", OwnerType: "user", Number: 7}
+	f := &fakeSource{host: "github.example", pages: []github.Response{response}}
+	got, err := Collect(context.Background(), f, scope, "100")
+	if err != nil || got.Status != "partial" || len(got.UnsupportedFieldTypes) != 1 || len(got.UnsupportedFields) != 1 {
+		t.Fatalf("legacy host data lost: %#v %v", got, err)
+	}
+	if _, err := Normalize(got, scope); err != nil {
+		t.Fatalf("legacy snapshot rejected: %v", err)
+	}
+	got.UnsupportedFields = nil // Older retained snapshots contain only type names.
+	if _, err := Normalize(got, scope); err != nil {
+		t.Fatalf("older snapshot rejected: %v", err)
+	}
+	unrequested := page("user", "example", "100", "projectA", "["+multiField+"]", false, "")
+	unrequested.Body = []byte(strings.ReplaceAll(string(unrequested.Body), "github.com", "github.example"))
+	f = &fakeSource{host: "github.example", pages: []github.Response{unrequested}}
+	if _, err := Collect(context.Background(), f, scope, "100"); err == nil {
+		t.Fatal("unrequested enterprise capability accepted")
+	}
+}
 
 func TestCollectProjectFieldsPaginationAndIterations(t *testing.T) {
 	f := &fakeSource{pages: []github.Response{page("user", "example", "100", "projectA", "["+selectField+"]", true, "next"), page("user", "example", "100", "projectA", "["+iterationField+"]", false, "")}}
@@ -64,19 +124,19 @@ func TestCollectionRejectsPartialOrChangedIdentity(t *testing.T) {
 	}
 }
 func TestUnknownFieldTypeIsExplicitlyPartial(t *testing.T) {
-	f := &fakeSource{pages: []github.Response{page("user", "example", "100", "projectA", `[{"__typename":"ProjectV2MultiSelectField"}]`, false, "")}}
+	f := &fakeSource{pages: []github.Response{page("user", "example", "100", "projectA", `[{"__typename":"ProjectV2FutureField"}]`, false, "")}}
 	got, err := Collect(context.Background(), f, Scope{Host: "github.com", Owner: "example", OwnerType: "user", Number: 7}, "100")
-	if err != nil || got.Status != "partial" || len(got.UnsupportedFieldTypes) != 1 || got.UnsupportedFieldTypes[0] != "ProjectV2MultiSelectField" {
+	if err != nil || got.Status != "partial" || len(got.UnsupportedFieldTypes) != 1 || got.UnsupportedFieldTypes[0] != "ProjectV2FutureField" {
 		t.Fatal("unsupported field type hidden")
 	}
 }
 
 func TestUnknownFieldCommonIdentitySurvivesNormalization(t *testing.T) {
-	const unknown = `{"__typename":"ProjectV2MultiSelectField","id":"unknownA","name":"Tags","dataType":"MULTI_SELECT","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z"}`
+	const unknown = `{"__typename":"ProjectV2FutureField","id":"unknownA","name":"Tags","dataType":"FUTURE","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z"}`
 	scope := Scope{Host: "github.com", Owner: "example", OwnerType: "user", Number: 7}
 	f := &fakeSource{pages: []github.Response{page("user", "example", "100", "projectA", "["+unknown+"]", false, "")}}
 	got, err := Collect(context.Background(), f, scope, "100")
-	if err != nil || got.Status != "partial" || len(got.UnsupportedFields) != 1 || got.UnsupportedFields[0].ID != "unknownA" || got.UnsupportedFields[0].Name != "Tags" || got.UnsupportedFields[0].DataType != "MULTI_SELECT" {
+	if err != nil || got.Status != "partial" || len(got.UnsupportedFields) != 1 || got.UnsupportedFields[0].ID != "unknownA" || got.UnsupportedFields[0].Name != "Tags" || got.UnsupportedFields[0].DataType != "FUTURE" {
 		t.Fatalf("common fields lost: %#v, %v", got.UnsupportedFields, err)
 	}
 	normalized, err := Normalize(got, scope)

@@ -31,7 +31,7 @@ func TestProjectSchemaQueryIsBoundedToConfiguredProject(t *testing.T) {
 	if json.Unmarshal(b, &doc) != nil {
 		t.Fatal("invalid query")
 	}
-	if !strings.Contains(doc.Query, "user(login:$owner)") || !strings.Contains(doc.Query, "fields(first:100,after:$after)") || !strings.Contains(doc.Query, "... on ProjectV2FieldCommon{id name dataType createdAt updatedAt}") || strings.Contains(doc.Query, "items(") || doc.Variables["after"] != "next+/=" {
+	if !strings.Contains(doc.Query, "user(login:$owner)") || !strings.Contains(doc.Query, "fields(first:100,after:$after)") || !strings.Contains(doc.Query, "... on ProjectV2FieldCommon{id name dataType createdAt updatedAt}") || !strings.Contains(doc.Query, "... on ProjectV2MultiSelectField{multiSelectOptions{id name color description}}") || strings.Contains(doc.Query, "items(") || doc.Variables["after"] != "next+/=" {
 		t.Fatal("unbounded or malformed query")
 	}
 	for _, req := range []ProjectSchemaRequest{{Owner: "other", Number: 7}, {Owner: "example", Number: 8}, {Owner: "example", Number: 7, After: "bad\n"}} {
@@ -59,7 +59,7 @@ func TestEnterpriseProjectQueryDoesNotAssumeCommonInterface(t *testing.T) {
 	var doc struct {
 		Query string `json:"query"`
 	}
-	if json.Unmarshal(b, &doc) != nil || strings.Contains(doc.Query, "ProjectV2FieldCommon") || strings.Contains(doc.Query, "COMMON") {
+	if json.Unmarshal(b, &doc) != nil || strings.Contains(doc.Query, "ProjectV2FieldCommon") || strings.Contains(doc.Query, "ProjectV2MultiSelectField") || strings.Contains(doc.Query, "COMMON") {
 		t.Fatal("unverified host capability assumed")
 	}
 }

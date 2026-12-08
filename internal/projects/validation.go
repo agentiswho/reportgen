@@ -125,6 +125,11 @@ func Normalize(input Snapshot, scope Scope) (Snapshot, error) {
 				return Snapshot{}, fail("SOURCE_INCONSISTENT")
 			}
 			node["options"] = f.Options
+		case "ProjectV2MultiSelectField":
+			if f.Configuration != nil {
+				return Snapshot{}, fail("SOURCE_INCONSISTENT")
+			}
+			node["multiSelectOptions"] = f.Options
 		case "ProjectV2IterationField":
 			if f.Configuration == nil || len(f.Options) != 0 || f.Configuration.Iterations == nil {
 				return Snapshot{}, fail("SOURCE_INCONSISTENT")

@@ -313,6 +313,18 @@ func Collect(ctx context.Context, source Source, scope Scope, principal string) 
 			if len(result.Fields)+len(result.UnsupportedFieldTypes) >= 10000 {
 				return Snapshot{}, fail("SOURCE_LIMIT")
 			}
+			var kind struct {
+				Type string `json:"__typename"`
+			}
+			if json.Unmarshal(node, &kind) == nil && kind.Type == "ProjectV2MultiSelectField" {
+				hasOptions := fields(node, "multiSelectOptions")
+				if strings.EqualFold(scope.Host, "github.com") && !hasOptions {
+					return Snapshot{}, fail("SOURCE_INCOMPLETE")
+				}
+				if !strings.EqualFold(scope.Host, "github.com") && hasOptions {
+					return Snapshot{}, fail("SOURCE_INCONSISTENT")
+				}
+			}
 			field, unsupported, e := parseField(node)
 			if e != nil {
 				return Snapshot{}, e
@@ -365,6 +377,7 @@ type rawField struct {
 	CreatedAt     string            `json:"createdAt"`
 	UpdatedAt     string            `json:"updatedAt"`
 	Options       []json.RawMessage `json:"options"`
+	MultiOptions  []json.RawMessage `json:"multiSelectOptions"`
 	Configuration json.RawMessage   `json:"configuration"`
 }
 
@@ -381,8 +394,11 @@ func parseField(raw json.RawMessage) (Field, bool, error) {
 			return Field{}, false, fail("SOURCE_INVALID")
 		}
 	}
-	switch f.Type {
-	case "ProjectV2Field", "ProjectV2SingleSelectField", "ProjectV2IterationField":
+	// Legacy snapshots and hosts without this fragment retain multi-select as
+	// partial, rather than inventing an empty option list.
+	multiSupported := f.Type == "ProjectV2MultiSelectField" && fields(raw, "multiSelectOptions")
+	switch {
+	case f.Type == "ProjectV2Field", f.Type == "ProjectV2SingleSelectField", f.Type == "ProjectV2IterationField", multiSupported:
 	default:
 		// Older hosts may provide only __typename. Do not invent identity or
 		// metadata when the common interface was not selected by the source.
@@ -412,6 +428,10 @@ func parseField(raw json.RawMessage) (Field, bool, error) {
 		if f.DataType != "SINGLE_SELECT" {
 			return Field{}, false, fail("SOURCE_INCONSISTENT")
 		}
+	case "ProjectV2MultiSelectField":
+		if f.DataType != "MULTI_SELECT" {
+			return Field{}, false, fail("SOURCE_INCONSISTENT")
+		}
 	case "ProjectV2IterationField":
 		if f.DataType != "ITERATION" {
 			return Field{}, false, fail("SOURCE_INCONSISTENT")
@@ -429,12 +449,16 @@ func parseField(raw json.RawMessage) (Field, bool, error) {
 		return Field{}, false, fail("SOURCE_INCONSISTENT")
 	}
 	out := Field{ID: f.ID, Name: f.Name, Type: f.Type, DataType: f.DataType, CreatedAt: f.CreatedAt, UpdatedAt: f.UpdatedAt, Options: []Option{}}
-	if f.Type == "ProjectV2SingleSelectField" {
-		if !fields(raw, "options") || f.Options == nil || len(f.Options) > 10000 {
+	if f.Type == "ProjectV2SingleSelectField" || f.Type == "ProjectV2MultiSelectField" {
+		options, key := f.Options, "options"
+		if f.Type == "ProjectV2MultiSelectField" {
+			options, key = f.MultiOptions, "multiSelectOptions"
+		}
+		if !fields(raw, key) || options == nil || len(options) > 10000 {
 			return Field{}, false, fail("SOURCE_INCOMPLETE")
 		}
 		seen := map[string]bool{}
-		for _, o := range f.Options {
+		for _, o := range options {
 			if !fields(o, "id", "name", "color", "description") || nullField(o, "description") {
 				return Field{}, false, fail("SOURCE_INCOMPLETE")
 			}

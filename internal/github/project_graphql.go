@@ -9,7 +9,7 @@ import (
 )
 
 // Project fields are paginated; GitHub exposes option and iteration
-// configuration as lists. Unknown union members expose only their type.
+// configuration as lists. Unknown union members may expose common fields.
 const projectSchemaSelection = `viewer{databaseId} OWNER(login:$owner){projectV2(number:$number){
  id number title shortDescription url closed createdAt updatedAt
  owner{__typename ... on Organization{login} ... on User{login}}
@@ -50,7 +50,7 @@ func (c *Client) ProjectSchemaGraphQL(ctx context.Context, req ProjectSchemaRequ
 	// the established query until their interface capability is verified.
 	common := ""
 	if strings.EqualFold(c.config.Host, "github.com") {
-		common = "... on ProjectV2FieldCommon{id name dataType createdAt updatedAt}"
+		common = "... on ProjectV2FieldCommon{id name dataType createdAt updatedAt} ... on ProjectV2MultiSelectField{multiSelectOptions{id name color description}}"
 	}
 	selection = strings.Replace(selection, "COMMON", common, 1)
 	query := `query($owner:String!,$number:Int!,$after:String){` + selection + `}`
