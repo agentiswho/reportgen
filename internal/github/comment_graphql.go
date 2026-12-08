@@ -31,6 +31,9 @@ func (c *Client) CommentGraphQL(ctx context.Context, req CommentGraphQLRequest) 
 	if !c.config.AllowComments {
 		return Response{ExitCode: -1, Capability: Disabled}, &Error{Code: "GH_DISABLED"}
 	}
+	if !c.config.AllowPrivateComments {
+		return Response{ExitCode: -1, Capability: Disabled}, &Error{Code: "GH_COMMENT_PRIVACY_UNVERIFIED"}
+	}
 	permitted := false
 	for _, number := range c.config.CommentIssues[strings.ToLower(req.Repository)] {
 		if number == req.IssueNumber {

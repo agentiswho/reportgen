@@ -49,7 +49,7 @@ func main(){
 	for _, key := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"} {
 		t.Setenv(key, "")
 	}
-	client, err := github.New(github.Config{Host: "github.com", Owner: "example", Include: []string{"app"}, AllowComments: true, CommentIssues: map[string][]int{"app": {10}}})
+	client, err := github.New(github.Config{Host: "github.com", Owner: "example", Include: []string{"app"}, AllowComments: true, AllowPrivateComments: true, CommentIssues: map[string][]int{"app": {10}}})
 	if err != nil {
 		t.Fatal(err)
 	}

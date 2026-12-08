@@ -27,8 +27,25 @@ func TestCommentRequestsRequireExplicitEnable(t *testing.T) {
 	}
 }
 
-func TestCommentRequestUsesFixedReadOnlyEndpoint(t *testing.T) {
+func TestCommentBodyRequestsRequireVerifiedPrivacyPermission(t *testing.T) {
 	c, err := newTestClient(Config{Host: "github.com", Owner: "example", Include: []string{"app"}, AllowComments: true, CommentIssues: map[string][]int{"app": {5}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(t.TempDir(), "called")
+	t.Setenv("REPORTGEN_FAKE_MARKER", marker)
+	c.gh = fakeGH(t, `printf called > "$REPORTGEN_FAKE_MARKER"; printf 'HTTP/2.0 200 OK\r\n\r\n[]'`)
+	_, err = c.Fetch(context.Background(), Request{Resource: Comments, Owner: "example", Repository: "app", IssueNumber: 5, Page: 1})
+	if code(err) != "GH_COMMENT_PRIVACY_UNVERIFIED" {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("privacy guard invoked gh")
+	}
+}
+
+func TestCommentRequestUsesFixedReadOnlyEndpoint(t *testing.T) {
+	c, err := newTestClient(Config{Host: "github.com", Owner: "example", Include: []string{"app"}, AllowComments: true, AllowPrivateComments: true, CommentIssues: map[string][]int{"app": {5}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +69,7 @@ func TestCommentRequestUsesFixedReadOnlyEndpoint(t *testing.T) {
 }
 
 func TestCommentRequestRejectsScopeAndMalformedArguments(t *testing.T) {
-	c, err := newTestClient(Config{Host: "github.com", Owner: "example", Include: []string{"app"}, AllowComments: true, CommentIssues: map[string][]int{"app": {1}}})
+	c, err := newTestClient(Config{Host: "github.com", Owner: "example", Include: []string{"app"}, AllowComments: true, AllowPrivateComments: true, CommentIssues: map[string][]int{"app": {1}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +90,7 @@ func TestCommentRequestRejectsScopeAndMalformedArguments(t *testing.T) {
 
 func TestCommentIssueAllowlistIsCopied(t *testing.T) {
 	allowed := map[string][]int{"app": {5}}
-	c, err := newTestClient(Config{Host: "github.com", Owner: "example", Include: []string{"app"}, AllowComments: true, CommentIssues: allowed})
+	c, err := newTestClient(Config{Host: "github.com", Owner: "example", Include: []string{"app"}, AllowComments: true, AllowPrivateComments: true, CommentIssues: allowed})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -51,7 +51,10 @@ type Config struct {
 	Timeout                time.Duration
 	MaxStdout, MaxStderr   int
 	AllowComments          bool
-	CommentIssues          map[string][]int
+	// Until a public-only authenticated source is available, body requests
+	// require explicit private-comment permission even for public repositories.
+	AllowPrivateComments bool
+	CommentIssues        map[string][]int
 }
 
 type Request struct {
@@ -299,6 +302,9 @@ func (c *Client) Fetch(ctx context.Context, req Request) (Response, error) {
 		case Comments:
 			if !c.config.AllowComments {
 				return Response{ExitCode: -1, Capability: Disabled}, &Error{Code: "GH_DISABLED"}
+			}
+			if !c.config.AllowPrivateComments {
+				return Response{ExitCode: -1, Capability: Disabled}, &Error{Code: "GH_COMMENT_PRIVACY_UNVERIFIED"}
 			}
 			if req.IssueNumber <= 0 || req.Page < 1 || req.Page > 10000 || req.After != "" || req.ETag != "" {
 				return Response{ExitCode: -1, Capability: Unknown}, &Error{Code: "GH_SCOPE_DENIED"}

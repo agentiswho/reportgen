@@ -19,13 +19,14 @@ func TestCommentGraphQLDisabledAndOutOfScopeNeverExecute(t *testing.T) {
 		want    string
 	}{
 		{Config{Host: "github.com", Owner: "example", Include: []string{"app"}}, CommentGraphQLRequest{Owner: "example", Repository: "app", IssueNumber: 5}, "GH_DISABLED"},
-		{Config{Host: "github.com", Owner: "example", Include: []string{"app"}, AllowComments: true, CommentIssues: map[string][]int{"app": {5}}}, CommentGraphQLRequest{Owner: "other", Repository: "app", IssueNumber: 5}, "GH_SCOPE_DENIED"},
-		{Config{Host: "github.com", Owner: "example", Include: []string{"app"}, AllowComments: true, CommentIssues: map[string][]int{"app": {5}}}, CommentGraphQLRequest{Owner: "example", Repository: "other", IssueNumber: 5}, "GH_SCOPE_DENIED"},
-		{Config{Host: "github.com", Owner: "example", Include: []string{"app"}, AllowComments: true, CommentIssues: map[string][]int{"app": {5}}}, CommentGraphQLRequest{Owner: "example", Repository: "app", IssueNumber: 6}, "GH_SCOPE_DENIED"},
-		{Config{Host: "github.com", Owner: "example", Include: []string{"app"}, AllowComments: true, CommentIssues: map[string][]int{"app": {5}}}, CommentGraphQLRequest{Owner: "example", Repository: "app", IssueNumber: 5, After: "invalid\n"}, "GH_SCOPE_DENIED"},
-		{Config{Host: "github.com", Owner: "example", Include: []string{"app"}, AllowComments: true, CommentIssues: map[string][]int{"app": {5}}}, CommentGraphQLRequest{Owner: "example", Repository: "app", IssueNumber: 5, After: strings.Repeat("a", 2049)}, "GH_SCOPE_DENIED"},
-		{Config{Host: "github.com", Owner: "example", Include: []string{"app"}, AllowComments: true, CommentIssues: map[string][]int{"app": {5}}}, CommentGraphQLRequest{Owner: "example", Repository: "app", IssueNumber: 5, After: string([]byte{0xff})}, "GH_SCOPE_DENIED"},
-		{Config{Host: "github.com", Owner: "example", Include: []string{"app"}, AllowComments: true, CommentIssues: map[string][]int{"app": {5}}}, CommentGraphQLRequest{Owner: "example", Repository: "app", IssueNumber: 0}, "GH_SCOPE_DENIED"},
+		{Config{Host: "github.com", Owner: "example", Include: []string{"app"}, AllowComments: true, CommentIssues: map[string][]int{"app": {5}}}, CommentGraphQLRequest{Owner: "example", Repository: "app", IssueNumber: 5}, "GH_COMMENT_PRIVACY_UNVERIFIED"},
+		{Config{Host: "github.com", Owner: "example", Include: []string{"app"}, AllowComments: true, AllowPrivateComments: true, CommentIssues: map[string][]int{"app": {5}}}, CommentGraphQLRequest{Owner: "other", Repository: "app", IssueNumber: 5}, "GH_SCOPE_DENIED"},
+		{Config{Host: "github.com", Owner: "example", Include: []string{"app"}, AllowComments: true, AllowPrivateComments: true, CommentIssues: map[string][]int{"app": {5}}}, CommentGraphQLRequest{Owner: "example", Repository: "other", IssueNumber: 5}, "GH_SCOPE_DENIED"},
+		{Config{Host: "github.com", Owner: "example", Include: []string{"app"}, AllowComments: true, AllowPrivateComments: true, CommentIssues: map[string][]int{"app": {5}}}, CommentGraphQLRequest{Owner: "example", Repository: "app", IssueNumber: 6}, "GH_SCOPE_DENIED"},
+		{Config{Host: "github.com", Owner: "example", Include: []string{"app"}, AllowComments: true, AllowPrivateComments: true, CommentIssues: map[string][]int{"app": {5}}}, CommentGraphQLRequest{Owner: "example", Repository: "app", IssueNumber: 5, After: "invalid\n"}, "GH_SCOPE_DENIED"},
+		{Config{Host: "github.com", Owner: "example", Include: []string{"app"}, AllowComments: true, AllowPrivateComments: true, CommentIssues: map[string][]int{"app": {5}}}, CommentGraphQLRequest{Owner: "example", Repository: "app", IssueNumber: 5, After: strings.Repeat("a", 2049)}, "GH_SCOPE_DENIED"},
+		{Config{Host: "github.com", Owner: "example", Include: []string{"app"}, AllowComments: true, AllowPrivateComments: true, CommentIssues: map[string][]int{"app": {5}}}, CommentGraphQLRequest{Owner: "example", Repository: "app", IssueNumber: 5, After: string([]byte{0xff})}, "GH_SCOPE_DENIED"},
+		{Config{Host: "github.com", Owner: "example", Include: []string{"app"}, AllowComments: true, AllowPrivateComments: true, CommentIssues: map[string][]int{"app": {5}}}, CommentGraphQLRequest{Owner: "example", Repository: "app", IssueNumber: 0}, "GH_SCOPE_DENIED"},
 	}
 	for _, tc := range cases {
 		c, err := newTestClient(tc.config)
@@ -46,7 +47,7 @@ func TestCommentGraphQLDisabledAndOutOfScopeNeverExecute(t *testing.T) {
 }
 
 func TestCommentGraphQLUsesFixedQueryAndVariables(t *testing.T) {
-	c, err := newTestClient(Config{Host: "github.com", Owner: "example", Include: []string{"app"}, AllowComments: true, CommentIssues: map[string][]int{"app": {5}}})
+	c, err := newTestClient(Config{Host: "github.com", Owner: "example", Include: []string{"app"}, AllowComments: true, AllowPrivateComments: true, CommentIssues: map[string][]int{"app": {5}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +93,7 @@ func TestCommentGraphQLUsesFixedQueryAndVariables(t *testing.T) {
 }
 
 func TestCommentGraphQLPartialErrorsDoNotReturnSourceErrorText(t *testing.T) {
-	c, err := newTestClient(Config{Host: "github.com", Owner: "example", Include: []string{"app"}, AllowComments: true, CommentIssues: map[string][]int{"app": {5}}})
+	c, err := newTestClient(Config{Host: "github.com", Owner: "example", Include: []string{"app"}, AllowComments: true, AllowPrivateComments: true, CommentIssues: map[string][]int{"app": {5}}})
 	if err != nil {
 		t.Fatal(err)
 	}
