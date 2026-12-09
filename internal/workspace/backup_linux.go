@@ -29,6 +29,9 @@ func Backup(ctx context.Context, opts Options) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if disclosureConfigured(result) {
+		return "", failure("DISCLOSURE_ENFORCEMENT_UNAVAILABLE")
+	}
 	scope, timeout, err := makeScope(result.Config)
 	if err != nil {
 		return "", err

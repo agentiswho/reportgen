@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reportgen.invalid/schema/policy-issues-v1.json",
+  "title": "ReportGen policy-filtered local issue dataset v1",
+  "type": "object", "additionalProperties": false,
+  "required": ["schema_version", "dataset", "workspace_id", "source_provider", "source_host_status", "repository", "status", "items", "returned", "has_more"],
+  "properties": {
+    "schema_version": {"const": 1}, "dataset": {"const": "policy_issues"}, "workspace_id": {"type": "string", "pattern": "^[a-f0-9]{32}$"},
+    "source_provider": {"const": "github"}, "source_host_status": {"const": "not_disclosed"}, "status": {"const": "partial"}, "returned": {"type": "integer", "minimum": 0, "maximum": 500}, "has_more": {"type": "boolean"},
+    "repository": {"type": "object", "additionalProperties": false, "required": ["visibility_status"], "properties": {"id": {"$ref": "#/$defs/id"}, "name": {"type": "string"}, "owner": {"type": "string"}, "visibility_status": {"const": "unknown"}}},
+    "items": {"type": "array", "maxItems": 500, "items": {"type": "object", "additionalProperties": false, "properties": {
+      "id": {"$ref": "#/$defs/id"}, "number": {"type": "integer", "minimum": 1}, "state": {"enum": ["open", "closed"]}, "created_at": {"type": "string", "format": "date-time"}, "updated_at": {"type": "string", "format": "date-time"}, "title": {"type": "string"}, "body": {"type": "string"},
+      "labels": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["id", "name", "color"], "properties": {"id": {"$ref": "#/$defs/relation_id"}, "name": {"type": "string"}, "color": {"type": "string"}}}},
+      "assignees": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["id", "login"], "properties": {"id": {"$ref": "#/$defs/id"}, "login": {"type": "string"}}}}
+    }}}
+  },
+  "$defs": {"id": {"type": "string", "pattern": "^[1-9][0-9]{0,18}$"}, "relation_id": {"type": "string", "pattern": "^([1-9][0-9]{0,18}|node:[A-Za-z0-9_+=/-]{1,256})$"}}
+}

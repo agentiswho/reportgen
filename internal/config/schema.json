@@ -29,11 +29,17 @@
       "effort": {"type": "object", "additionalProperties": false, "properties": {"internal_unit": {"enum": ["minute", "hour"]}, "display_unit": {"enum": ["minute", "hour", "day"]}}}
     }},
     "branding": {"type": "object", "additionalProperties": false, "properties": {"default_profile": {"$ref": "#/$defs/id"}, "profiles": {"$ref": "#/$defs/strings"}}},
-    "security": {"type": "object", "additionalProperties": false, "properties": {"allow_external_paths": {"type": "boolean"}, "allow_remote_assets": {"type": "boolean"}, "include_private_comments": {"type": "boolean"}}},
+    "security": {"type": "object", "additionalProperties": false, "properties": {"allow_external_paths": {"type": "boolean"}, "allow_remote_assets": {"type": "boolean"}, "include_private_comments": {"type": "boolean"}, "disclosure": {"$ref": "#/$defs/disclosure"}}},
     "storage": {"type": "object", "additionalProperties": false, "properties": {"busy_timeout": {"type": "string", "minLength": 1, "maxLength": 20}}},
     "collection": {"type": "object", "additionalProperties": false, "properties": {"include_issue_bodies": {"type": "boolean"}, "repositories": {"type": "boolean"}, "issues": {"type": "boolean"}, "pull_requests": {"type": "boolean"}, "projects": {"type": "boolean"}, "comments": {"type": "boolean"}}}
   },
   "$defs": {
+    "disclosure": {"type": "object", "additionalProperties": false, "properties": {
+      "require_external_approval": {"type": "boolean"}, "audiences": {"type": "object", "additionalProperties": false, "properties": {"internal": {"$ref": "#/$defs/disclosure_audience"}, "client": {"$ref": "#/$defs/disclosure_audience"}, "public": {"$ref": "#/$defs/disclosure_audience"}}}
+    }},
+    "disclosure_audience": {"type": "object", "additionalProperties": false, "properties": {"query": {"$ref": "#/$defs/disclosure_operation"}, "collect": {"$ref": "#/$defs/disclosure_operation"}, "agent_context": {"$ref": "#/$defs/disclosure_operation"}, "export": {"$ref": "#/$defs/disclosure_operation"}, "external_publication": {"$ref": "#/$defs/disclosure_operation"}}},
+    "disclosure_operation": {"type": "object", "additionalProperties": false, "properties": {"allowed": {"type": "boolean"}, "private_repositories": {"type": "boolean"}, "fields": {"type": "object", "additionalProperties": false, "properties": {"summary": {"$ref": "#/$defs/disclosure_fields"}, "standard": {"$ref": "#/$defs/disclosure_fields"}, "full": {"$ref": "#/$defs/disclosure_fields"}}}}},
+    "disclosure_fields": {"type": "array", "uniqueItems": true, "maxItems": 15, "items": {"enum": ["issue.id", "issue.number", "issue.state", "issue.created_at", "issue.updated_at", "issue.title", "issue.labels", "issue.assignees", "issue.body", "repository.id", "repository.name", "repository.owner", "repository.url", "repository.visibility", "repository.archived"]}},
     "id": {"type": "string", "minLength": 1, "maxLength": 100, "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"},
     "strings": {"type": "array", "maxItems": 1000, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 200}},
     "project": {"type": "object", "additionalProperties": false, "required": ["owner", "owner_type", "number"], "properties": {"owner": {"$ref": "#/$defs/id"}, "owner_type": {"enum": ["user", "organization"]}, "number": {"type": "integer", "minimum": 1}, "required": {"type": "boolean"}}},

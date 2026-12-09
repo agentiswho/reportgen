@@ -14,11 +14,17 @@ import (
 // RepositoryCollectionSettings reads scope and bound owner identity. When
 // dryRun is true, recovery and all database writes are forbidden.
 func RepositoryCollectionSettings(ctx context.Context, opts Options, dryRun bool) (RepositorySettings, error) {
-	s, err := openIssueStoreMode(ctx, opts, false, !dryRun)
+	s, err := openPolicyIssueStore(ctx, opts, false, !dryRun, true)
 	if err != nil {
 		return RepositorySettings{}, err
 	}
 	defer s.close()
+	if s.disclosureConfigured && dryRun {
+		return RepositorySettings{}, failure("DISCLOSURE_ENFORCEMENT_UNAVAILABLE")
+	}
+	if err = s.authorizeLocalCollection(false); err != nil {
+		return RepositorySettings{}, err
+	}
 	if err = s.checkScope(ctx, s.db.db); err != nil {
 		return RepositorySettings{}, err
 	}
@@ -36,11 +42,17 @@ func SaveRepositories(ctx context.Context, opts Options, source repositories.Sna
 	if observedAt.IsZero() {
 		return RepositoryCollectionInfo{}, failure("SOURCE_INVALID")
 	}
-	s, err := openIssueStore(ctx, opts, true)
+	s, err := openPolicyIssueStore(ctx, opts, true, true, true)
 	if err != nil {
 		return RepositoryCollectionInfo{}, err
 	}
 	defer s.close()
+	if err = s.authorizeLocalCollection(true); err != nil {
+		return RepositoryCollectionInfo{}, err
+	}
+	if err = s.checkScope(ctx, s.db.db); err != nil {
+		return RepositoryCollectionInfo{}, err
+	}
 	scope := repositories.Scope{Host: s.scope.Host, Owner: s.scope.Owner, OwnerType: s.scope.OwnerType, OwnerID: source.OwnerID, Include: s.scope.Include, Exclude: s.scope.Exclude}
 	canonical, err := repositories.Validate(source, scope)
 	if err != nil {
@@ -52,6 +64,9 @@ func SaveRepositories(ctx context.Context, opts Options, source repositories.Sna
 	}
 	defer tx.Rollback()
 	if err = s.checkScope(ctx, tx); err != nil {
+		return RepositoryCollectionInfo{}, err
+	}
+	if err = s.authorizeLocalCollection(true); err != nil {
 		return RepositoryCollectionInfo{}, err
 	}
 	if _, err = tx.ExecContext(ctx, "UPDATE source_scope SET principal_id=? WHERE workspace_id=? AND principal_id IS NULL", *s.observed, s.id); err != nil {
@@ -92,7 +107,11 @@ func SaveRepositories(ctx context.Context, opts Options, source repositories.Sna
 	if err = tx.Commit(); err != nil {
 		return RepositoryCollectionInfo{}, sqliteError(err)
 	}
-	return RepositoryCollectionInfo{RunID: run, Count: len(canonical.Repositories)}, nil
+	if s.disclosureConfigured {
+		return RepositoryCollectionInfo{Status: "complete"}, nil
+	}
+	count := len(canonical.Repositories)
+	return RepositoryCollectionInfo{RunID: run, Count: &count}, nil
 }
 
 // ListRepositories returns the most recent complete local discovery.

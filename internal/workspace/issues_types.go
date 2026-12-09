@@ -3,8 +3,9 @@ package workspace
 import "github.com/agentiswho/reportgen/internal/issues"
 
 type CollectionInfo struct {
-	SnapshotID string `json:"snapshot_id"`
-	Reused     bool   `json:"reused"`
+	SnapshotID string `json:"snapshot_id,omitempty"`
+	Reused     *bool  `json:"reused,omitempty"`
+	Status     string `json:"status,omitempty"`
 }
 type IssueSource struct {
 	Provider string `json:"provider"`

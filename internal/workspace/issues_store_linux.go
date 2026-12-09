@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/agentiswho/reportgen/internal/disclosure"
 	"github.com/agentiswho/reportgen/internal/issues"
 )
 
@@ -24,6 +25,8 @@ type issueStore struct {
 	bodyAllowed            bool
 	typeFallback           map[string]string
 	observed               *string
+	disclosureConfigured   bool
+	disclosureRules        disclosure.Rules
 }
 
 func (s *issueStore) close() {
@@ -43,7 +46,10 @@ func (s *issueStore) close() {
 func openIssueStore(ctx context.Context, opts Options, write bool) (*issueStore, error) {
 	return openIssueStoreMode(ctx, opts, write, true)
 }
-func openIssueStoreMode(ctx context.Context, opts Options, write, allowRecovery bool) (_ *issueStore, err error) {
+func openIssueStoreMode(ctx context.Context, opts Options, write, allowRecovery bool) (*issueStore, error) {
+	return openPolicyIssueStore(ctx, opts, write, allowRecovery, false)
+}
+func openPolicyIssueStore(ctx context.Context, opts Options, write, allowRecovery, allowConfiguredPolicy bool) (_ *issueStore, err error) {
 	s := &issueStore{}
 	defer func() {
 		if err != nil {
@@ -65,6 +71,15 @@ func openIssueStoreMode(ctx context.Context, opts Options, write, allowRecovery 
 	config, e := loadConfig(abs, data)
 	if e != nil {
 		return nil, e
+	}
+	s.disclosureConfigured = disclosureConfigured(config)
+	s.disclosureRules = config.Disclosure
+	if s.disclosureConfigured && !allowConfiguredPolicy {
+		// Unfiltered data operations must not ignore an explicit policy.
+		return nil, failure("DISCLOSURE_ENFORCEMENT_UNAVAILABLE")
+	}
+	if s.disclosureConfigured {
+		allowRecovery = false
 	}
 	var timeout time.Duration
 	s.scope, timeout, e = makeScope(config.Config)
@@ -154,17 +169,27 @@ func (s *issueStore) allowed(repo issues.Repository) bool {
 func (s *issueStore) checkScope(ctx context.Context, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }) error {
-	var id, scope string
-	var principal sql.NullString
-	if err := q.QueryRowContext(ctx, "SELECT w.id,s.scope_json,s.principal_id FROM workspace w JOIN source_scope s ON s.workspace_id=w.id").Scan(&id, &scope, &principal); err != nil {
+	expected, err := json.Marshal(s.scope)
+	if err != nil {
+		return failure("WORKSPACE_SCOPE_MISMATCH")
+	}
+	var id, scope, principal sql.NullString
+	var oversizedPrincipal int
+	if err := q.QueryRowContext(ctx, `SELECT CASE WHEN length(CAST(w.id AS BLOB))<=32 THEN w.id END,
+ CASE WHEN length(CAST(s.scope_json AS BLOB))<=? THEN s.scope_json END,
+ CASE WHEN length(CAST(s.principal_id AS BLOB))<=19 THEN s.principal_id END,
+ CASE WHEN s.principal_id IS NOT NULL AND length(CAST(s.principal_id AS BLOB))>19 THEN 1 ELSE 0 END
+ FROM workspace w JOIN source_scope s ON s.workspace_id=w.id`, len(expected)).Scan(&id, &scope, &principal, &oversizedPrincipal); err != nil {
 		return failure("DATABASE_ERROR")
 	}
-	if id != s.id {
+	if !id.Valid || id.String != s.id {
 		return failure("WORKSPACE_ID_MISMATCH")
 	}
-	expected, err := json.Marshal(s.scope)
-	if err != nil || scope != string(expected) {
+	if !scope.Valid || scope.String != string(expected) {
 		return failure("WORKSPACE_SCOPE_MISMATCH")
+	}
+	if oversizedPrincipal != 0 {
+		return failure("DATABASE_ERROR")
 	}
 	if s.observed != nil && principal.Valid && principal.String != *s.observed {
 		return failure("WORKSPACE_PRINCIPAL_MISMATCH")
@@ -181,11 +206,17 @@ func SaveIssues(ctx context.Context, opts Options, source issues.Snapshot, obser
 	if observedAt.IsZero() {
 		return CollectionInfo{}, failure("SOURCE_INVALID")
 	}
-	s, err := openIssueStore(ctx, opts, true)
+	s, err := openPolicyIssueStore(ctx, opts, true, true, true)
 	if err != nil {
 		return CollectionInfo{}, err
 	}
 	defer s.close()
+	if err = s.authorizeLocalCollection(true); err != nil {
+		return CollectionInfo{}, err
+	}
+	if err = s.checkScope(ctx, s.db.db); err != nil {
+		return CollectionInfo{}, err
+	}
 	if !s.allowed(canonical.Repository) {
 		return CollectionInfo{}, failure("WORKSPACE_SCOPE_MISMATCH")
 	}
@@ -211,6 +242,9 @@ func SaveIssues(ctx context.Context, opts Options, source issues.Snapshot, obser
 	}
 	defer tx.Rollback()
 	if err = s.checkScope(ctx, tx); err != nil {
+		return CollectionInfo{}, err
+	}
+	if err = s.authorizeLocalCollection(true); err != nil {
 		return CollectionInfo{}, err
 	}
 	if _, err = tx.ExecContext(ctx, "UPDATE source_scope SET principal_id=? WHERE workspace_id=? AND principal_id IS NULL", *s.observed, s.id); err != nil {
@@ -263,7 +297,10 @@ func SaveIssues(ctx context.Context, opts Options, source issues.Snapshot, obser
 	if err = tx.Commit(); err != nil {
 		return CollectionInfo{}, sqliteError(err)
 	}
-	return CollectionInfo{SnapshotID: snapshot, Reused: reused}, nil
+	if s.disclosureConfigured {
+		return CollectionInfo{Status: "complete"}, nil
+	}
+	return CollectionInfo{SnapshotID: snapshot, Reused: &reused}, nil
 }
 func saveIssue(ctx context.Context, tx *sql.Tx, snapshot, repo string, item issues.Issue) error {
 	if _, err := tx.ExecContext(ctx, "INSERT INTO issue_entities(id,repository_id,number) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING", item.ID, repo, item.Number); err != nil {
@@ -452,16 +489,19 @@ func QueryIssues(ctx context.Context, opts Options, repo, snapshot string, limit
 
 // IssueCollectionSettings validates the workspace and repository before any source request.
 func IssueCollectionSettings(ctx context.Context, opts Options, repo string) (IssueSettings, error) {
-	s, err := openIssueStore(ctx, opts, false)
+	s, err := openPolicyIssueStore(ctx, opts, false, true, true)
 	if err != nil {
 		return IssueSettings{}, err
 	}
 	defer s.close()
-	if !s.allowed(issues.Repository{Owner: s.scope.Owner, Name: repo}) {
-		return IssueSettings{}, failure("WORKSPACE_SCOPE_MISMATCH")
+	if err = s.authorizeLocalCollection(false); err != nil {
+		return IssueSettings{}, err
 	}
 	if err = s.checkScope(ctx, s.db.db); err != nil {
 		return IssueSettings{}, err
+	}
+	if !s.allowed(issues.Repository{Owner: s.scope.Owner, Name: repo}) {
+		return IssueSettings{}, failure("WORKSPACE_SCOPE_MISMATCH")
 	}
 	return IssueSettings{WorkspaceID: s.id, Host: s.scope.Host, Owner: s.scope.Owner, OwnerType: s.scope.OwnerType, Include: append([]string(nil), s.scope.Include...), Exclude: append([]string(nil), s.scope.Exclude...), IncludeBodies: s.bodyAllowed, TypeFallback: s.typeFallback}, nil
 }

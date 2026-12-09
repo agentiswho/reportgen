@@ -144,7 +144,15 @@ func queryCommand(format *string) *cobra.Command {
 		if *format != "json" && *format != "text" {
 			return errors.New("unsupported format")
 		}
-		result, err := workspace.QueryIssues(cmd.Context(), workspace.Options{Path: dir}, repo, snapshot, limit)
+		opts := workspace.Options{Path: dir}
+		result, err := workspace.QueryIssues(cmd.Context(), opts, repo, snapshot, limit)
+		if workspace.Code(err) == "DISCLOSURE_ENFORCEMENT_UNAVAILABLE" {
+			projected, e := workspace.QueryPolicyIssues(cmd.Context(), opts, repo, snapshot, limit)
+			if e != nil {
+				return workspaceError{e}
+			}
+			return writeIssueResult(cmd, *format, projected)
+		}
 		if err != nil {
 			return workspaceError{err}
 		}
@@ -161,7 +169,15 @@ func queryCommand(format *string) *cobra.Command {
 		if *format != "json" && *format != "text" {
 			return errors.New("unsupported format")
 		}
-		result, err := workspace.QueryRepositories(cmd.Context(), workspace.Options{Path: repoDir}, runID, repoLimit)
+		opts := workspace.Options{Path: repoDir}
+		result, err := workspace.QueryRepositories(cmd.Context(), opts, runID, repoLimit)
+		if workspace.Code(err) == "DISCLOSURE_ENFORCEMENT_UNAVAILABLE" {
+			projected, e := workspace.QueryPolicyRepositories(cmd.Context(), opts, runID, repoLimit)
+			if e != nil {
+				return workspaceError{e}
+			}
+			return writeIssueResult(cmd, *format, projected)
+		}
 		if err != nil {
 			return workspaceError{err}
 		}
