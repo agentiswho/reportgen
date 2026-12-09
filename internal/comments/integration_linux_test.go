@@ -7,14 +7,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/agentiswho/reportgen/internal/github"
 )
 
-// TestVerifiedCollectionThroughGH uses a synthetic, static gh executable to
-// exercise the real transport and parser without credentials or network access.
+// TestVerifiedCollectionThroughGH confirms the real transport fails closed
+// before invoking a synthetic gh when public-only access is unverified.
 func TestVerifiedCollectionThroughGH(t *testing.T) {
 	dir := t.TempDir()
 	program := `package main
@@ -62,15 +61,11 @@ func main(){
 	if _, err = os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatal("disabled collection invoked gh")
 	}
-	got, err := CollectVerified(context.Background(), client, scope, nil)
-	if err != nil || got.Status != "complete" || len(got.Comments) != 2 || got.Comments[0].Body() != "synthetic comment" {
-		t.Fatalf("collection failed: %#v, %v", got, err)
+	result, err := CollectVerified(context.Background(), client, scope, nil)
+	if err != ErrSource || result.Status != "unknown" || len(result.Comments) != 0 {
+		t.Fatal("unverified comment source did not fail closed")
 	}
-	calls, err := os.ReadFile(marker)
-	if err != nil || string(calls) != "xx" {
-		t.Fatal("unexpected fake-gh page calls")
-	}
-	if strings.Contains(got.Comments[0].String(), "synthetic comment") {
-		t.Fatal("body leaked in diagnostic")
+	if _, err = os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("enabled collection invoked gh without a public-only guarantee")
 	}
 }

@@ -51,8 +51,9 @@ type Config struct {
 	Timeout                time.Duration
 	MaxStdout, MaxStderr   int
 	AllowComments          bool
-	// Until a public-only authenticated source is available, body requests
-	// require explicit private-comment permission even for public repositories.
+	// Retained for configuration compatibility. It cannot authorize private
+	// comment collection; body requests remain blocked until a public-only
+	// source can be enforced at the request boundary.
 	AllowPrivateComments bool
 	CommentIssues        map[string][]int
 }
@@ -303,9 +304,6 @@ func (c *Client) Fetch(ctx context.Context, req Request) (Response, error) {
 			if !c.config.AllowComments {
 				return Response{ExitCode: -1, Capability: Disabled}, &Error{Code: "GH_DISABLED"}
 			}
-			if !c.config.AllowPrivateComments {
-				return Response{ExitCode: -1, Capability: Disabled}, &Error{Code: "GH_COMMENT_PRIVACY_UNVERIFIED"}
-			}
 			if req.IssueNumber <= 0 || req.Page < 1 || req.Page > 10000 || req.After != "" || req.ETag != "" {
 				return Response{ExitCode: -1, Capability: Unknown}, &Error{Code: "GH_SCOPE_DENIED"}
 			}
@@ -327,12 +325,7 @@ func (c *Client) Fetch(ctx context.Context, req Request) (Response, error) {
 					return Response{ExitCode: -1, Capability: Unknown}, &Error{Code: "GH_SCOPE_DENIED"}
 				}
 			}
-			endpoint += "/issues/" + strconv.Itoa(req.IssueNumber) + "/comments"
-			q := url.Values{"per_page": {"100"}, "page": {strconv.Itoa(req.Page)}}
-			if req.Since != "" {
-				q.Set("since", req.Since)
-			}
-			endpoint += "?" + q.Encode()
+			return Response{ExitCode: -1, Capability: Disabled}, &Error{Code: "GH_COMMENT_PRIVACY_UNVERIFIED"}
 		default:
 			return Response{ExitCode: -1, Capability: Unknown}, &Error{Code: "GH_SCOPE_DENIED"}
 		}
