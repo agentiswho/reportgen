@@ -19,6 +19,30 @@ type IssueRelationshipRequest struct {
 
 const relationshipPrefix = `query($owner:String!,$repository:String!,$number:Int!`
 const relationshipSource = `viewer{databaseId} repository(owner:$owner,name:$repository){databaseId name nameWithOwner owner{login} issue(number:$number){databaseId number `
+const relationshipSchemaQuery = `query($owner:String!,$repository:String!,$number:Int!){viewer{databaseId} repository(owner:$owner,name:$repository){databaseId name nameWithOwner owner{login} issue(number:$number){databaseId number}} __type(name:"Issue"){name fields(includeDeprecated:true){name}}}`
+
+// IssueRelationshipSchemaGraphQL obtains only field names and the source
+// identities needed to verify a missing relation field. Schema field names
+// are untrusted host metadata and must not be logged or persisted by callers.
+func (c *Client) IssueRelationshipSchemaGraphQL(ctx context.Context, req IssueRelationshipRequest) (Response, error) {
+	if !c.allowed(req.Owner, req.Repository) || req.Number < 1 || int64(req.Number) > 2147483647 || req.After != "" {
+		return Response{ExitCode: -1, Capability: Unknown}, &Error{Code: "GH_SCOPE_DENIED"}
+	}
+	switch req.Kind {
+	case "parent", "child", "blocked_by", "blocking":
+	default:
+		return Response{ExitCode: -1, Capability: Unknown}, &Error{Code: "GH_SCOPE_DENIED"}
+	}
+	input, err := json.Marshal(struct {
+		Query     string         `json:"query"`
+		Variables map[string]any `json:"variables"`
+	}{relationshipSchemaQuery, map[string]any{"owner": req.Owner, "repository": req.Repository, "number": req.Number}})
+	if err != nil {
+		return Response{ExitCode: -1, Capability: Unknown}, &Error{Code: "GH_SCOPE_INVALID"}
+	}
+	args := []string{"api", graphqlEndpoint(c.config.Host), "--hostname", c.config.Host, "--method", "POST", "--include", "--header", "Content-Type: application/json", "--input", "-"}
+	return c.requestInput(ctx, args, true, input)
+}
 
 // IssueRelationshipGraphQL makes a fixed, read-only request against the source.
 // A response must be verified before its contents are used.

@@ -50,6 +50,11 @@ func (s *GitHubSource) RelationshipPage(ctx context.Context, ref Reference, kind
 				}
 			}
 			if unsupported {
+				if after == "" {
+					if schema, ok := s.Client.(relationshipSchemaSource); ok {
+						return s.verifyUnsupported(ctx, schema, ref, kind, field)
+					}
+				}
 				return Page{}, ErrRelationshipUnsupported
 			}
 		}
@@ -63,11 +68,8 @@ func (s *GitHubSource) RelationshipPage(ctx context.Context, ref Reference, kind
 		}
 		// Return only fixed transport codes. An arbitrary source error might
 		// contain repository data and must never escape this boundary.
-		if errors.As(err, &transport) {
-			switch transport.Code {
-			case "GH_AUTH_REQUIRED", "GH_PERMISSION_DENIED", "GH_RATE_LIMITED", "GH_DISABLED":
-				return Page{}, &github.Error{Code: transport.Code}
-			}
+		if safe := safeTransportError(err); safe != ErrInvalid {
+			return Page{}, safe
 		}
 		if !denied {
 			return Page{}, ErrInvalid
@@ -179,4 +181,15 @@ func (s *GitHubSource) RelationshipPage(ctx context.Context, ref Reference, kind
 		page.Complete = true
 	}
 	return page, nil
+}
+
+func safeTransportError(err error) error {
+	var transport *github.Error
+	if errors.As(err, &transport) {
+		switch transport.Code {
+		case "GH_AUTH_REQUIRED", "GH_PERMISSION_DENIED", "GH_RATE_LIMITED", "GH_DISABLED":
+			return &github.Error{Code: transport.Code}
+		}
+	}
+	return ErrInvalid
 }

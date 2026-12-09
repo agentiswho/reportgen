@@ -77,3 +77,38 @@ func TestRelationshipPermissionPathIsRetainedSafely(t *testing.T) {
 		t.Fatal("permission path lost")
 	}
 }
+
+func TestRelationshipSchemaQueryIsFixedAndScoped(t *testing.T) {
+	c, err := newTestClient(Config{Host: "github.com", Owner: "example", Include: []string{"app"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodyFile := filepath.Join(t.TempDir(), "body")
+	t.Setenv("REPORTGEN_FAKE_BODY", bodyFile)
+	c.gh = fakeGH(t, `cat > "$REPORTGEN_FAKE_BODY"; printf 'HTTP/2.0 200 OK\r\n\r\n{"data":{"viewer":{"databaseId":100}}}'`)
+	request := IssueRelationshipRequest{Owner: "example", Repository: "app", Number: 1, Kind: "child"}
+	if _, err := c.IssueRelationshipSchemaGraphQL(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(bodyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Query     string         `json:"query"`
+		Variables map[string]any `json:"variables"`
+	}
+	if json.Unmarshal(body, &doc) != nil || doc.Query != relationshipSchemaQuery || !strings.Contains(doc.Query, `fields(includeDeprecated:true){name}`) || len(doc.Variables) != 3 || doc.Variables["owner"] != "example" || doc.Variables["repository"] != "app" || doc.Variables["number"] != float64(1) {
+		t.Fatal("unexpected schema request")
+	}
+	for _, req := range []IssueRelationshipRequest{
+		{Owner: "other", Repository: "app", Number: 1, Kind: "child"},
+		{Owner: "example", Repository: "app", Number: 0, Kind: "child"},
+		{Owner: "example", Repository: "app", Number: 1, Kind: "child", After: "next"},
+		{Owner: "example", Repository: "app", Number: 1, Kind: "other"},
+	} {
+		if _, err := c.IssueRelationshipSchemaGraphQL(context.Background(), req); code(err) != "GH_SCOPE_DENIED" {
+			t.Fatal("invalid schema request accepted")
+		}
+	}
+}
