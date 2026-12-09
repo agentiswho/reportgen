@@ -3,6 +3,7 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -21,6 +22,7 @@ type issueStore struct {
 	db                     *database
 	scope                  sourceScope
 	id                     string
+	timeout                time.Duration
 	bodyAllowed            bool
 	typeFallback           map[string]string
 	observed               *string
@@ -44,6 +46,16 @@ func openIssueStore(ctx context.Context, opts Options, write bool) (*issueStore,
 	return openIssueStoreMode(ctx, opts, write, true)
 }
 func openIssueStoreMode(ctx context.Context, opts Options, write, allowRecovery bool) (_ *issueStore, err error) {
+	return openIssueStoreJournalMode(ctx, opts, write, allowRecovery, false)
+}
+
+// Sync may inspect a journal through SQLite's read-only VFS before opening a
+// writer. A hot journal still fails closed; only SQLite decides its state.
+func openSyncIssueStore(ctx context.Context, opts Options) (*issueStore, error) {
+	return openIssueStoreJournalMode(ctx, opts, false, false, true)
+}
+
+func openIssueStoreJournalMode(ctx context.Context, opts Options, write, allowRecovery, inspectJournal bool) (_ *issueStore, err error) {
 	s := &issueStore{}
 	defer func() {
 		if err != nil {
@@ -66,8 +78,7 @@ func openIssueStoreMode(ctx context.Context, opts Options, write, allowRecovery 
 	if e != nil {
 		return nil, e
 	}
-	var timeout time.Duration
-	s.scope, timeout, e = makeScope(config.Config)
+	s.scope, s.timeout, e = makeScope(config.Config)
 	if e != nil {
 		return nil, e
 	}
@@ -105,21 +116,30 @@ func openIssueStoreMode(ctx context.Context, opts Options, write, allowRecovery 
 	if e != nil {
 		return nil, e
 	}
+	if opts.expectedStore != nil {
+		identity, statErr := s.store.Stat(".")
+		if statErr != nil || !os.SameFile(identity, opts.expectedStore) {
+			return nil, failure("WORKSPACE_STORE_MISMATCH")
+		}
+	}
 	if allowRecovery {
-		if e = recoverDatabase(ctx, s.store, timeout); e != nil {
+		if e = recoverDatabase(ctx, s.store, s.timeout); e != nil {
 			return nil, e
 		}
-	} else if _, e = s.store.Lstat(databaseName + "-journal"); e == nil {
+	} else if _, e = s.store.Lstat(databaseName + "-journal"); e == nil && !inspectJournal {
 		return nil, failure("DATABASE_RECOVERY_REQUIRED")
-	} else if !errors.Is(e, os.ErrNotExist) {
+	} else if e != nil && !errors.Is(e, os.ErrNotExist) {
 		return nil, failure("DATABASE_ERROR")
 	}
-	s.db, e = openDatabase(ctx, s.store, !write, timeout)
+	s.db, e = openBoundDatabase(ctx, s.store, !write, s.timeout, opts.expectedDatabase)
 	if e != nil {
 		return nil, e
 	}
 	var app, version int
 	if e = s.db.db.QueryRowContext(ctx, "PRAGMA application_id").Scan(&app); e != nil || app != applicationID {
+		if e != nil {
+			return nil, sqliteError(e)
+		}
 		return nil, failure("DATABASE_ERROR")
 	}
 	if e = s.db.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); e != nil {
@@ -154,16 +174,27 @@ func (s *issueStore) allowed(repo issues.Repository) bool {
 func (s *issueStore) checkScope(ctx context.Context, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }) error {
-	var id, scope string
+	expected, err := json.Marshal(s.scope)
+	if err != nil {
+		return failure("WORKSPACE_SCOPE_MISMATCH")
+	}
+	var id, scope sql.NullString
 	var principal sql.NullString
-	if err := q.QueryRowContext(ctx, "SELECT w.id,s.scope_json,s.principal_id FROM workspace w JOIN source_scope s ON s.workspace_id=w.id").Scan(&id, &scope, &principal); err != nil {
+	var invalidPrincipal int
+	if err := q.QueryRowContext(ctx, `SELECT CASE WHEN typeof(w.id)='text' AND length(CAST(w.id AS BLOB))=32 THEN w.id END,
+ CASE WHEN typeof(s.scope_json)='text' AND length(CAST(s.scope_json AS BLOB))=? THEN s.scope_json END,
+ CASE WHEN typeof(s.principal_id)='text' AND length(CAST(s.principal_id AS BLOB))<=19 THEN s.principal_id END,
+ CASE WHEN s.principal_id IS NOT NULL AND (typeof(s.principal_id)!='text' OR length(CAST(s.principal_id AS BLOB))>19) THEN 1 ELSE 0 END
+ FROM workspace w JOIN source_scope s ON s.workspace_id=w.id`, len(expected)).Scan(&id, &scope, &principal, &invalidPrincipal); err != nil {
 		return failure("DATABASE_ERROR")
 	}
-	if id != s.id {
+	if !id.Valid || invalidPrincipal != 0 {
+		return failure("DATABASE_ERROR")
+	}
+	if id.String != s.id {
 		return failure("WORKSPACE_ID_MISMATCH")
 	}
-	expected, err := json.Marshal(s.scope)
-	if err != nil || scope != string(expected) {
+	if !scope.Valid || scope.String != string(expected) {
 		return failure("WORKSPACE_SCOPE_MISMATCH")
 	}
 	if s.observed != nil && principal.Valid && principal.String != *s.observed {
@@ -172,9 +203,22 @@ func (s *issueStore) checkScope(ctx context.Context, q interface {
 	return nil
 }
 
+type preparedIssueSnapshot struct {
+	canonical issues.Snapshot
+	encoded   []byte
+}
+
+func prepareIssueSnapshot(source issues.Snapshot) (preparedIssueSnapshot, error) {
+	canonical, encoded, err := canonicalIssues(source)
+	if err != nil {
+		return preparedIssueSnapshot{}, err
+	}
+	return preparedIssueSnapshot{canonical: canonical, encoded: encoded}, nil
+}
+
 // SaveIssues atomically binds the principal and stores a complete observation.
 func SaveIssues(ctx context.Context, opts Options, source issues.Snapshot, observedAt time.Time) (CollectionInfo, error) {
-	canonical, encoded, err := canonicalIssues(source)
+	prepared, err := prepareIssueSnapshot(source)
 	if err != nil {
 		return CollectionInfo{}, err
 	}
@@ -186,6 +230,35 @@ func SaveIssues(ctx context.Context, opts Options, source issues.Snapshot, obser
 		return CollectionInfo{}, err
 	}
 	defer s.close()
+	tx, err := s.db.db.BeginTx(ctx, nil)
+	if err != nil {
+		return CollectionInfo{}, sqliteError(err)
+	}
+	defer tx.Rollback()
+	result, err := s.saveIssueSnapshotTx(ctx, tx, prepared, observedAt)
+	if err != nil {
+		return CollectionInfo{}, err
+	}
+	if err = tx.Commit(); err != nil {
+		return CollectionInfo{}, sqliteError(err)
+	}
+	return result, nil
+}
+
+// saveIssueSnapshotTx accepts only canonical validated data and participates in
+// its caller's transaction. It performs scope and collection-policy checks so
+// a future sync commit cannot bypass them.
+func (s *issueStore) saveIssueSnapshotTx(ctx context.Context, tx *sql.Tx, prepared preparedIssueSnapshot, observedAt time.Time) (CollectionInfo, error) {
+	canonical, encoded, err := canonicalIssues(prepared.canonical)
+	if err != nil {
+		return CollectionInfo{}, err
+	}
+	if !bytes.Equal(encoded, prepared.encoded) {
+		return CollectionInfo{}, failure("SOURCE_INVALID")
+	}
+	if observedAt.IsZero() {
+		return CollectionInfo{}, failure("SOURCE_INVALID")
+	}
 	if !s.allowed(canonical.Repository) {
 		return CollectionInfo{}, failure("WORKSPACE_SCOPE_MISMATCH")
 	}
@@ -205,11 +278,6 @@ func SaveIssues(ctx context.Context, opts Options, source issues.Snapshot, obser
 			}
 		}
 	}
-	tx, err := s.db.db.BeginTx(ctx, nil)
-	if err != nil {
-		return CollectionInfo{}, sqliteError(err)
-	}
-	defer tx.Rollback()
 	if err = s.checkScope(ctx, tx); err != nil {
 		return CollectionInfo{}, err
 	}
@@ -260,11 +328,9 @@ func SaveIssues(ctx context.Context, opts Options, source issues.Snapshot, obser
 	if _, err = tx.ExecContext(ctx, "INSERT INTO issue_observations(snapshot_id,observed_at) VALUES(?,?)", snapshot, stamp); err != nil {
 		return CollectionInfo{}, sqliteError(err)
 	}
-	if err = tx.Commit(); err != nil {
-		return CollectionInfo{}, sqliteError(err)
-	}
 	return CollectionInfo{SnapshotID: snapshot, Reused: reused}, nil
 }
+
 func saveIssue(ctx context.Context, tx *sql.Tx, snapshot, repo string, item issues.Issue) error {
 	if _, err := tx.ExecContext(ctx, "INSERT INTO issue_entities(id,repository_id,number) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING", item.ID, repo, item.Number); err != nil {
 		return sqliteError(err)
@@ -345,7 +411,9 @@ func QueryIssues(ctx context.Context, opts Options, repo, snapshot string, limit
 	if err = s.checkScope(ctx, s.db.db); err != nil {
 		return IssueDataset{}, err
 	}
-	out := IssueDataset{SchemaVersion: 1, Dataset: "issues", Source: IssueSource{Provider: "github", Host: s.scope.Host}, WorkspaceID: s.id, Status: "complete", Items: []issues.Issue{}}
+	// Neither existing full collectors nor incremental sync can prove an atomic
+	// repository view. Keep all retained observations fail-closed as partial.
+	out := IssueDataset{SchemaVersion: 1, Dataset: "issues", Source: IssueSource{Provider: "github", Host: s.scope.Host}, WorkspaceID: s.id, Status: "partial", Items: []issues.Issue{}}
 	query := `SELECT sn.id,sn.repository_id,sn.owner,sn.repository_name,sn.type_capability,sn.created_at FROM issue_snapshots sn JOIN issue_observations o ON o.snapshot_id=sn.id WHERE sn.owner=? AND sn.repository_name=?`
 	args := []any{s.scope.Owner, strings.ToLower(repo)}
 	if snapshot != "" {

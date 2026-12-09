@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/agentiswho/reportgen/internal/github"
 )
@@ -53,6 +54,28 @@ func TestVerifiedCollectionRejectsChangingPrincipalOrRepository(t *testing.T) {
 		if _, err := CollectVerified(context.Background(), source, Scope{Host: "github.com", Owner: "example", Repository: "app"}, "100"); err == nil {
 			t.Fatal("changed or missing source identity accepted")
 		}
+	}
+}
+
+func TestVerifiedCollectionBindsRepositoryBeforeNextPage(t *testing.T) {
+	first := graphFixture("100", "app", `"issues":{"nodes":[`+issueNode(1, `{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}`)+`],"pageInfo":{"hasNextPage":true,"endCursor":"next"}}`)
+	first = strings.Replace(first, `"repository":{"databaseId":101`, `"repository":{"databaseId":102`, 1)
+	for _, incremental := range []bool{false, true} {
+		source := &fakeVerified{responses: []string{first, first}}
+		scope := Scope{Host: "github.com", Owner: "example", Repository: "app"}
+		var err error
+		if incremental {
+			_, err = CollectVerifiedSinceRepository(context.Background(), source, scope, "100", "101", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+		} else {
+			_, err = CollectVerifiedRepository(context.Background(), source, scope, "100", "101")
+		}
+		if problem, ok := err.(*Error); !ok || problem.Code != "SOURCE_SCOPE_MISMATCH" || len(source.requests) != 1 {
+			t.Fatal("mismatched repository was not rejected on its first page", err)
+		}
+	}
+	source := &fakeVerified{}
+	if _, err := CollectVerifiedRepository(context.Background(), source, Scope{Host: "github.com", Owner: "example", Repository: "app"}, "100", "invalid"); err == nil || len(source.requests) != 0 {
+		t.Fatal("invalid expected repository ID reached network", err)
 	}
 }
 func TestVerifiedCollectionRejectsIncompleteRelationsAndMissingBody(t *testing.T) {
@@ -164,6 +187,11 @@ func TestVerifiedRetriesAfterBoundPermissionFailure(t *testing.T) {
 	if err != nil || len(result.Issues) != 1 || result.TypeCapability != "permission_denied" || result.Issues[0].TypeStatus != "unknown" || result.Issues[0].MappedType == nil || *result.Issues[0].MappedType != "defect" || len(source.requests) != 2 || !source.requests[1].ExcludeType {
 		t.Fatal("permission retry did not preserve evidence")
 	}
+	source = &retryVerified{problem: problem, partial: page, body: page}
+	delta, err := CollectVerifiedSince(context.Background(), source, scope, "100", time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC))
+	if err != nil || len(delta.Issues) != 1 || len(source.requests) != 2 || source.requests[0].Since != delta.Since || source.requests[1].Since != delta.Since || !source.requests[1].ExcludeType {
+		t.Fatal("permission retry changed incremental scope", err)
+	}
 	for _, tc := range []struct{ partial, body string }{
 		{strings.Replace(page, `"databaseId":100`, `"databaseId":101`, 1), page},
 		{page, strings.Replace(page, `"databaseId":100`, `"databaseId":101`, 1)},
@@ -191,5 +219,27 @@ func TestVerifiedRejectsMixedTypeAndUnrelatedErrors(t *testing.T) {
 	source := failedVerified{response: github.Response{Status: 200, Partial: true, Body: []byte(partial), GraphQLErrors: []github.GraphQLError{problem, {Type: "RATE_LIMITED"}}}, err: fmt.Errorf("synthetic failure")}
 	if _, err := CollectVerified(context.Background(), source, Scope{Host: "github.com", Owner: "example", Repository: "app"}, "100"); err == nil {
 		t.Fatal("unrelated partial error was discarded")
+	}
+}
+
+func TestVerifiedIncrementalCollectionRetainsSinceAcrossPages(t *testing.T) {
+	initial := graphFixture("100", "app", `"issues":{"nodes":[`+issueNode(1, labelsPage1)+`],"pageInfo":{"hasNextPage":true,"endCursor":"next-page"}}`)
+	related := graphFixture("100", "app", `"issue":{"databaseId":1,"number":1,"labels":`+labelsPage2+`,"assignees":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}`)
+	last := graphFixture("100", "app", `"issues":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}`)
+	source := &fakeVerified{responses: []string{initial, related, last}}
+	since := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	delta, err := CollectVerifiedSince(context.Background(), source, Scope{Host: "github.com", Owner: "example", Repository: "app"}, "100", since)
+	if err != nil || len(delta.Issues) != 1 || delta.Since != "2026-01-02T00:00:00Z" || delta.Repository.ID != "101" || delta.Status != "pages_complete" || delta.Consistency != "non_atomic" {
+		t.Fatal("incremental observation lost", err)
+	}
+	if len(source.requests) != 3 || source.requests[0].Since != delta.Since || source.requests[1].Since != "" || source.requests[2].Since != delta.Since {
+		t.Fatal("since or relation scope was not preserved")
+	}
+	old := graphFixture("100", "app", `"issues":{"nodes":[`+issueNode(1, `{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}`)+`],"pageInfo":{"hasNextPage":false,"endCursor":null}}`)
+	if got, err := CollectVerifiedSince(context.Background(), &fakeVerified{responses: []string{old}}, Scope{Host: "github.com", Owner: "example", Repository: "app"}, "100", since.Add(time.Nanosecond)); err == nil || len(got.Issues) != 0 {
+		t.Fatal("older source result accepted")
+	}
+	if _, err := CollectVerifiedSince(context.Background(), &fakeVerified{}, Scope{Host: "github.com", Owner: "example", Repository: "app"}, "100", time.Time{}); err == nil {
+		t.Fatal("zero lower bound accepted")
 	}
 }

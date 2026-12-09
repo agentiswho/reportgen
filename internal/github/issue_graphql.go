@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -19,6 +20,14 @@ const issuePageQuery = `query($owner:String!,$repository:String!,$after:String,$
  assignees(first:100){pageInfo{hasNextPage endCursor} nodes{databaseId login}}
  milestone{id number title openIssueCount closedIssueCount}
  }}}}`
+const issueSincePageQuery = `query($owner:String!,$repository:String!,$after:String,$since:DateTime!,$includeBody:Boolean!){
+ viewer{databaseId} repository(owner:$owner,name:$repository){databaseId name nameWithOwner owner{login}
+ issues(first:100,after:$after,states:[OPEN,CLOSED],filterBy:{since:$since},orderBy:{field:CREATED_AT,direction:ASC}){pageInfo{hasNextPage endCursor} nodes{
+ databaseId number title state stateReason createdAt updatedAt closedAt body @include(if:$includeBody)
+ issueType{id name} labels(first:100){pageInfo{hasNextPage endCursor} nodes{id name color}}
+ assignees(first:100){pageInfo{hasNextPage endCursor} nodes{databaseId login}}
+ milestone{id number title openIssueCount closedIssueCount}
+ }}}}`
 const issueRelationsQuery = `query($owner:String!,$repository:String!,$number:Int!,$labelsAfter:String,$assigneesAfter:String){
  viewer{databaseId} repository(owner:$owner,name:$repository){databaseId name nameWithOwner owner{login}
  issue(number:$number){databaseId number
@@ -29,6 +38,7 @@ const issueRelationsQuery = `query($owner:String!,$repository:String!,$number:In
 type IssueGraphQLRequest struct {
 	Owner, Repository           string
 	After                       string
+	Since                       string
 	Number                      int
 	LabelsAfter, AssigneesAfter string
 	IncludeBody                 bool
@@ -59,13 +69,21 @@ func (c *Client) IssueGraphQL(ctx context.Context, req IssueGraphQLRequest) (Res
 			return Response{ExitCode: -1, Capability: Unknown}, &Error{Code: "GH_SCOPE_DENIED"}
 		}
 		query = issuePageQuery
+		if req.Since != "" {
+			parsed, err := time.Parse(time.RFC3339Nano, req.Since)
+			if err != nil || parsed.IsZero() || parsed.UTC().Year() < 1 || parsed.UTC().Year() > 9999 || parsed.UTC().Format(time.RFC3339Nano) != req.Since {
+				return Response{ExitCode: -1, Capability: Unknown}, &Error{Code: "GH_SCOPE_DENIED"}
+			}
+			query = issueSincePageQuery
+			vars["since"] = req.Since
+		}
 		if req.ExcludeType {
-			query = strings.Replace(issuePageQuery, "issueType{id name}", "", 1)
+			query = strings.Replace(query, "issueType{id name}", "", 1)
 		}
 		vars["after"] = nullable(req.After)
 		vars["includeBody"] = req.IncludeBody
 	} else {
-		if req.After != "" || req.IncludeBody || req.ExcludeType {
+		if req.After != "" || req.Since != "" || req.IncludeBody || req.ExcludeType {
 			return Response{ExitCode: -1, Capability: Unknown}, &Error{Code: "GH_SCOPE_DENIED"}
 		}
 		query = issueRelationsQuery

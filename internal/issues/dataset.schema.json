@@ -10,7 +10,7 @@
     "source": {"type": "object", "additionalProperties": false, "required": ["provider", "host"], "properties": {"provider": {"const": "github"}, "host": {"type": "string", "minLength": 1, "maxLength": 253}}},
     "workspace_id": {"type": "string", "pattern": "^[a-f0-9]{32}$"}, "snapshot_id": {"type": "string", "pattern": "^[a-f0-9]{32}$"},
     "repository": {"type": "object", "additionalProperties": false, "required": ["id", "name", "owner"], "properties": {"id": {"$ref": "#/$defs/id"}, "name": {"type": "string"}, "owner": {"type": "string"}}},
-    "issue_type_capability": {"enum": ["supported", "unsupported", "permission_denied", "unknown"]}, "observed_at": {"type": "string", "format": "date-time"}, "status": {"const": "complete"},
+    "issue_type_capability": {"enum": ["supported", "unsupported", "permission_denied", "unknown"]}, "observed_at": {"type": "string", "format": "date-time"}, "status": {"enum": ["complete", "partial"]},
     "items": {"type": "array", "maxItems": 500, "items": {"$ref": "#/$defs/issue"}},
     "returned": {"type": "integer", "minimum": 0, "maximum": 500}, "has_more": {"type": "boolean"}
   },

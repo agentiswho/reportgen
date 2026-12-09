@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -74,6 +75,82 @@ func TestArgumentArrayAndConditionalRead(t *testing.T) {
 		if !strings.Contains(got, value) {
 			t.Fatalf("required argument absent: %q", value)
 		}
+	}
+}
+
+func TestLastModifiedConditionalReadAndHeaderValidation(t *testing.T) {
+	c, err := newTestClient(Config{Host: "github.com", Owner: "example", Include: []string{"app"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	argsFile := filepath.Join(t.TempDir(), "args")
+	t.Setenv("REPORTGEN_FAKE_ARGS", argsFile)
+	c.gh = fakeGH(t, `printf '%s\n' "$@" > "$REPORTGEN_FAKE_ARGS"; printf 'HTTP/2.0 304 Not Modified\r\nLast-Modified: Sun, 04 Jan 2026 00:00:00 GMT\r\n\r\n'; exit 1`)
+	req := Request{Resource: Repository, Owner: "example", Repository: "app", ModifiedSince: "Sun, 04 Jan 2026 00:00:00 GMT"}
+	response, err := c.Fetch(context.Background(), req)
+	if err != nil || response.Status != 304 || response.Headers["Last-Modified"] != req.ModifiedSince {
+		t.Fatal("conditional last-modified request failed", err)
+	}
+	args, err := os.ReadFile(argsFile)
+	if err != nil || !strings.Contains(string(args), "If-Modified-Since: "+req.ModifiedSince) {
+		t.Fatal("conditional header missing", err)
+	}
+	if err = os.Remove(argsFile); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"yesterday", "Sun, 04 Jan 2026 00:00:00 GMT\r\nInjected: yes", "Sunday, 04-Jan-26 00:00:00 GMT"} {
+		req.ModifiedSince = value
+		if _, err = c.Fetch(context.Background(), req); code(err) != "GH_SCOPE_DENIED" {
+			t.Fatal("invalid conditional date accepted", err)
+		}
+	}
+	req.ModifiedSince, req.ETag = "Sun, 04 Jan 2026 00:00:00 GMT", `"etag"`
+	if _, err = c.Fetch(context.Background(), req); code(err) != "GH_SCOPE_DENIED" {
+		t.Fatal("conflicting validators accepted", err)
+	}
+	if _, err = os.Stat(argsFile); !os.IsNotExist(err) {
+		t.Fatal("invalid validator reached network")
+	}
+	for _, value := range []string{"Last-Modified: invalid\r\n", "Last-Modified: Sun, 04 Jan 2026 00:00:00 GMT\r\nLast-Modified: Sun, 04 Jan 2026 00:00:00 GMT\r\n"} {
+		response, err = parseResponse(execution{stdout: []byte("HTTP/2.0 200 OK\r\n" + value + "\r\n{}")}, false)
+		if err != nil || response.Headers["Last-Modified"] != "" {
+			t.Fatal("invalid source validator was retained", err)
+		}
+	}
+}
+
+func TestResponseRetainsOnlyOneValidETag(t *testing.T) {
+	for _, tc := range []struct{ header, want string }{
+		{`ETag: "valid"` + "\r\n", `"valid"`},
+		{`ETag: W/"weak"` + "\r\n", `W/"weak"`},
+		{"ETag: invalid\r\n", ""},
+		{`ETag: "one"` + "\r\n" + `ETag: "two"` + "\r\n", ""},
+	} {
+		response, err := parseResponse(execution{stdout: []byte("HTTP/2.0 200 OK\r\n" + tc.header + "\r\n{}")}, false)
+		if err != nil || response.Headers["ETag"] != tc.want {
+			t.Fatal("invalid ETag handling", err)
+		}
+	}
+}
+
+func TestLastModifiedRejectedOutsideSupportedRESTScope(t *testing.T) {
+	c, err := newTestClient(Config{Host: "github.com", Owner: "example", OwnerType: "organization", Include: []string{"*"}, Projects: []int{7}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(t.TempDir(), "request")
+	t.Setenv("REPORTGEN_FAKE_MARKER", marker)
+	c.gh = fakeGHRaw(t, `printf invoked > "$REPORTGEN_FAKE_MARKER"; if [ "$1" = "--version" ]; then printf 'gh version 2.106.1 (synthetic)\n'; else printf 'HTTP/2.0 200 OK\r\n\r\n{}'; fi`)
+	for _, req := range []Request{
+		{Resource: Project, Owner: "example", ProjectNumber: 7, ModifiedSince: "Sun, 04 Jan 2026 00:00:00 GMT"},
+		{Resource: RepositoryList, Owner: "example", Page: 1, ModifiedSince: "Sun, 04 Jan 2026 00:00:00 GMT"},
+	} {
+		if _, err = c.Fetch(context.Background(), req); code(err) != "GH_SCOPE_DENIED" {
+			t.Fatal("unsupported conditional endpoint accepted", err)
+		}
+	}
+	if _, err = os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("unsupported conditional request reached network")
 	}
 }
 
@@ -582,6 +659,74 @@ esac`)
 	}
 }
 
+func TestCheckSourceClockUsesOnlyValidAuthenticatedResponseEvidence(t *testing.T) {
+	const validDate = "Sun, 04 Jan 2026 00:00:00 GMT"
+	for _, tc := range []struct {
+		name, headers, body string
+		wantClock           bool
+		wantError           string
+	}{
+		{"valid", `Date: ` + validDate + `\r\n`, `{"id":42}`, true, ""},
+		{"zero age", `Date: ` + validDate + `\r\nAge: 0\r\n`, `{"id":42}`, true, ""},
+		{"missing date", ``, `{"id":42}`, false, ""},
+		{"duplicate date", `Date: ` + validDate + `\r\nDate: ` + validDate + `\r\n`, `{"id":42}`, false, ""},
+		{"invalid date", `Date: yesterday\r\n`, `{"id":42}`, false, ""},
+		{"noncanonical date", `Date: Sunday, 04-Jan-26 00:00:00 GMT\r\n`, `{"id":42}`, false, ""},
+		{"cached", `Date: ` + validDate + `\r\nAge: 5\r\n`, `{"id":42}`, false, ""},
+		{"duplicate age", `Date: ` + validDate + `\r\nAge: 0\r\nAge: 0\r\n`, `{"id":42}`, false, ""},
+		{"invalid principal", `Date: ` + validDate + `\r\n`, `{}`, false, "GH_RESPONSE_INVALID"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := newTestClient(Config{Host: "github.com", Owner: "example", Include: []string{"*"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.gh = fakeGH(t, `printf 'HTTP/2.0 200 OK\r\n`+tc.headers+`\r\n`+tc.body+`'`)
+			before := time.Now()
+			health, err := c.Check(context.Background())
+			after := time.Now()
+			if code(err) != tc.wantError || (health.SourceClock != nil) != tc.wantClock {
+				t.Fatalf("unexpected clock availability or error: %s", code(err))
+			}
+			if tc.wantClock && (health.SourceClock.Date.Format(http.TimeFormat) != validDate || health.SourceClock.InvocationStartedAt.Before(before) || health.SourceClock.InvocationFinishedAt.After(after) || health.SourceClock.InvocationFinishedAt.Before(health.SourceClock.InvocationStartedAt) || health.PrincipalID != "42") {
+				t.Fatal("clock not bound to the authenticated response and invocation")
+			}
+		})
+	}
+}
+
+func TestCheckSourceClockIncludesProcessDelayAndRejectsFailedResponses(t *testing.T) {
+	c, err := newTestClient(Config{Host: "github.com", Owner: "example", Include: []string{"*"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.gh = fakeGH(t, `printf 'HTTP/2.0 200 OK\r\nDate: Sun, 04 Jan 2026 00:00:00 GMT\r\n\r\n{"id":42}'; sleep 0.2`)
+	health, err := c.Check(context.Background())
+	if err != nil || health.SourceClock == nil || health.SourceClock.InvocationFinishedAt.Sub(health.SourceClock.InvocationStartedAt) < 150*time.Millisecond {
+		t.Fatal("process delay was not included in clock evidence bounds", err)
+	}
+	for _, status := range []string{"401 Unauthorized", "403 Forbidden", "500 Internal Server Error"} {
+		t.Run(status, func(t *testing.T) {
+			c.gh = fakeGH(t, `printf 'HTTP/2.0 `+status+`\r\nDate: Sun, 04 Jan 2026 00:00:00 GMT\r\n\r\n{}'; exit 1`)
+			health, err := c.Check(context.Background())
+			if err == nil || health.SourceClock != nil {
+				t.Fatal("failed response supplied source clock evidence", err)
+			}
+		})
+	}
+}
+
+func TestResponseClockRejectsReversedLocalTimes(t *testing.T) {
+	start := time.Date(2026, 1, 4, 0, 0, 1, 0, time.UTC)
+	result, err := parseResponse(execution{
+		stdout:  []byte("HTTP/2.0 200 OK\r\nDate: Sun, 04 Jan 2026 00:00:00 GMT\r\n\r\n{}"),
+		started: start, finished: start.Add(-time.Second),
+	}, false)
+	if err != nil || result.responseClock != nil {
+		t.Fatal("reversed invocation times supplied clock evidence", err)
+	}
+}
+
 func TestUnsupportedVersionAndDisabledProjects(t *testing.T) {
 	c, err := newTestClient(Config{Host: "github.com", Owner: "example", OwnerType: "organization", Include: []string{"*"}})
 	if err != nil {
@@ -719,7 +864,15 @@ func TestIssueGraphQLUsesFixedQueryAndSafeVariables(t *testing.T) {
 	if json.Unmarshal(body, &doc) != nil || doc.Query != issuePageQuery || doc.Variables["after"] != "cursor+/=" || doc.Variables["includeBody"] != true {
 		t.Fatal("query or variables changed")
 	}
-	for _, request := range []IssueGraphQLRequest{{Owner: "other", Repository: "app"}, {Owner: "example", Repository: "app", After: "invalid\n"}, {Owner: "example", Repository: "app", Number: 1, IncludeBody: true}} {
+	_, err = c.IssueGraphQL(context.Background(), IssueGraphQLRequest{Owner: "example", Repository: "app", Since: "2026-01-02T00:00:00Z", ExcludeType: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err = os.ReadFile(bodyFile)
+	if err != nil || json.Unmarshal(body, &doc) != nil || doc.Query != strings.Replace(issueSincePageQuery, "issueType{id name}", "", 1) || doc.Variables["since"] != "2026-01-02T00:00:00Z" {
+		t.Fatal("incremental query or lower bound changed")
+	}
+	for _, request := range []IssueGraphQLRequest{{Owner: "other", Repository: "app"}, {Owner: "example", Repository: "app", After: "invalid\n"}, {Owner: "example", Repository: "app", Number: 1, IncludeBody: true}, {Owner: "example", Repository: "app", Number: 1, Since: "2026-01-02T00:00:00Z"}, {Owner: "example", Repository: "app", Since: "not-a-date"}, {Owner: "example", Repository: "app", Since: "2026-01-02T03:30:00+03:30"}} {
 		if _, err := c.IssueGraphQL(context.Background(), request); code(err) != "GH_SCOPE_DENIED" {
 			t.Fatal("invalid query accepted")
 		}

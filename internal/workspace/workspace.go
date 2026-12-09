@@ -19,13 +19,15 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-const schemaVersion = 3
+const schemaVersion = 5
 const manifestVersion = 1
 const applicationID = 1380405319
 
 // Principal must originate from a trusted authentication service. The CLI
 // currently has no verified principal provider and leaves it unavailable.
 type Principal struct{ Host, ID string }
+
+type databaseIdentity struct{ dev, ino uint64 }
 
 type Options struct {
 	Path                   string
@@ -34,6 +36,9 @@ type Options struct {
 	Projects               []int
 	Principal              *Principal
 	ExpectedWorkspaceID    string
+	expectedStore          os.FileInfo
+	expectedDatabase       *databaseIdentity
+	expectedRepositoryID   string
 	afterStage             func() error
 }
 
@@ -77,7 +82,7 @@ var migrations = []migration{{version: 1, apply: func(ctx context.Context, tx *s
 		}
 	}
 	return nil
-}}, issueMigration(), repositoryMigration()}
+}}, issueMigration(), repositoryMigration(), syncMigration(), issueSyncHistoryMigration()}
 
 // Initialize stages a new workspace without replacing an existing config or
 // workspace. A nil principal means authentication is not yet available.
