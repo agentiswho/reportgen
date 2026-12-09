@@ -5,12 +5,17 @@ import (
 	"errors"
 	"time"
 
+	"github.com/agentiswho/reportgen/internal/events"
 	"github.com/agentiswho/reportgen/internal/github"
 	"github.com/agentiswho/reportgen/internal/issues"
 	"github.com/agentiswho/reportgen/internal/repositories"
 	"github.com/agentiswho/reportgen/internal/workspace"
 	"github.com/spf13/cobra"
 )
+
+type partialCollectionError struct{}
+
+func (partialCollectionError) Error() string { return "collection is partial" }
 
 type collectionError struct{ code string }
 
@@ -29,13 +34,23 @@ func writeIssueResult(cmd *cobra.Command, format string, value any) error {
 	return nil
 }
 func collectCommand(format *string) *cobra.Command {
-	var dir, repo, resource string
+	var dir, repo, resource, since string
+	var issueNumber int
 	var dryRun bool
 	cmd := &cobra.Command{Use: "collect", Short: "Collect issues from one configured repository", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		if *format != "text" && *format != "json" {
 			return errors.New("unsupported format")
 		}
 		opts := workspace.Options{Path: dir}
+		if resource == "events" {
+			if dryRun {
+				return errors.New("unsupported collection selection")
+			}
+			return collectTimeline(cmd, opts, repo, issueNumber, since, *format)
+		}
+		if issueNumber != 0 || since != "" {
+			return errors.New("issue and since are only valid for timeline events")
+		}
 		if resource == "repositories" {
 			if repo != "" {
 				return errors.New("repository selection is not used for discovery")
@@ -80,9 +95,58 @@ func collectCommand(format *string) *cobra.Command {
 	}}
 	cmd.Flags().StringVar(&dir, "workspace", ".", "Workspace directory")
 	cmd.Flags().StringVar(&repo, "repo", "", "Configured repository name")
-	cmd.Flags().StringVar(&resource, "resource", "issues", "Resource to collect: issues or repositories")
+	cmd.Flags().StringVar(&resource, "resource", "issues", "Resource to collect: issues, repositories or events")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Preview repository discovery without changing the workspace database")
+	cmd.Flags().IntVar(&issueNumber, "issue", 0, "Retained Issue number for timeline events")
+	cmd.Flags().StringVar(&since, "since", "", "Optional RFC3339 lower bound for timeline refresh")
 	return cmd
+}
+func collectTimeline(cmd *cobra.Command, opts workspace.Options, repo string, number int, rawSince string, format string) error {
+	var since *time.Time
+	if rawSince != "" {
+		value, err := time.Parse(time.RFC3339Nano, rawSince)
+		if err != nil || value.IsZero() || value.UTC().Year() < 1 || value.UTC().Year() > 9999 {
+			return errors.New("invalid timeline lower bound")
+		}
+		value = value.UTC()
+		since = &value
+	}
+	settings, err := workspace.TimelineCollectionSettings(cmd.Context(), opts, repo, number)
+	if err != nil {
+		return workspaceError{err}
+	}
+	client, err := github.New(github.Config{Host: settings.Scope.Host, Owner: settings.Scope.Owner, Include: []string{settings.Scope.Repository}})
+	if err != nil {
+		return collectionError{"GH_SCOPE_INVALID"}
+	}
+	opts.ExpectedWorkspaceID = settings.WorkspaceID
+	health, err := client.Check(cmd.Context())
+	if err != nil {
+		return collectionError{githubCode(err)}
+	}
+	opts.Principal = &workspace.Principal{Host: settings.Scope.Host, ID: health.PrincipalID}
+	settings, err = workspace.TimelineCollectionSettings(cmd.Context(), opts, repo, number)
+	if err != nil {
+		return workspaceError{err}
+	}
+	settings.Scope.Since = since
+	snapshot, err := events.Collect(cmd.Context(), client, settings.Scope, health.PrincipalID)
+	if err != nil {
+		var sourceErr *events.Error
+		if errors.As(err, &sourceErr) {
+			return collectionError{sourceErr.Code}
+		}
+		return collectionError{githubCode(err)}
+	}
+	result, err := workspace.SaveTimeline(cmd.Context(), opts, settings.Scope, snapshot, time.Now().UTC())
+	if err != nil {
+		return workspaceError{err}
+	}
+	if err = writeIssueResult(cmd, format, result); err != nil {
+		return err
+	}
+	// Only selected types were requested, so this is not complete history.
+	return partialCollectionError{}
 }
 func collectRepositories(cmd *cobra.Command, opts workspace.Options, dryRun bool, format string) error {
 	settings, err := workspace.RepositoryCollectionSettings(cmd.Context(), opts, dryRun)

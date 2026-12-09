@@ -172,13 +172,14 @@ func (s *issueStore) checkScope(ctx context.Context, q interface {
 	return nil
 }
 
-// SaveIssues atomically binds the principal and stores a complete observation.
+// SaveIssues atomically binds the principal and stores a paginated observation.
+// Independent GitHub pages do not provide a point-in-time snapshot.
 func SaveIssues(ctx context.Context, opts Options, source issues.Snapshot, observedAt time.Time) (CollectionInfo, error) {
 	canonical, encoded, err := canonicalIssues(source)
 	if err != nil {
 		return CollectionInfo{}, err
 	}
-	if observedAt.IsZero() {
+	if observedAt.IsZero() || observedAt.UTC().Year() < 1 || observedAt.UTC().Year() > 9999 {
 		return CollectionInfo{}, failure("SOURCE_INVALID")
 	}
 	s, err := openIssueStore(ctx, opts, true)
@@ -257,8 +258,16 @@ func SaveIssues(ctx context.Context, opts Options, source issues.Snapshot, obser
 			}
 		}
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO issue_observations(snapshot_id,observed_at) VALUES(?,?)", snapshot, stamp); err != nil {
+	result, err := tx.ExecContext(ctx, "INSERT INTO issue_observations(snapshot_id,observed_at) VALUES(?,?)", snapshot, stamp)
+	if err != nil {
 		return CollectionInfo{}, sqliteError(err)
+	}
+	sequence, err := result.LastInsertId()
+	if err != nil || sequence <= 0 {
+		return CollectionInfo{}, failure("DATABASE_ERROR")
+	}
+	if err = recordObservationDiff(ctx, tx, repo.ID, snapshot, sequence, stamp); err != nil {
+		return CollectionInfo{}, err
 	}
 	if err = tx.Commit(); err != nil {
 		return CollectionInfo{}, sqliteError(err)
