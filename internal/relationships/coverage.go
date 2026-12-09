@@ -60,7 +60,7 @@ func NormalizeCovered(source string, observedAt time.Time, observations []Observ
 	seenObservations := make(map[Observation]struct{}, len(observations))
 	for _, o := range observations {
 		c, ok := indexed[coverageKey{o.Source, o.Kind}]
-		if !ok || c.Capability != "supported" {
+		if !ok || c.Capability != "supported" && c.Capability != "permission_denied" {
 			return CoveredSnapshot{}, ErrInvalid
 		}
 		seenObservations[o] = struct{}{}

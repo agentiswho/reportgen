@@ -53,7 +53,7 @@ func (s *GitHubSource) RelationshipPage(ctx context.Context, ref Reference, kind
 				return Page{}, ErrRelationshipUnsupported
 			}
 		}
-		if errors.As(err, &transport) && transport.Code == "GH_PARTIAL" && response.Status == 200 && response.Partial && after == "" && len(response.GraphQLErrors) > 0 {
+		if errors.As(err, &transport) && transport.Code == "GH_PARTIAL" && response.Status == 200 && response.Partial && len(response.GraphQLErrors) > 0 {
 			denied = true
 			for _, problem := range response.GraphQLErrors {
 				if problem.Type != "FORBIDDEN" || strings.Join(problem.Path, "/") != "repository/issue/"+field {

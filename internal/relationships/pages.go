@@ -61,7 +61,7 @@ func CollectPages(ctx context.Context, source PageSource, ref Reference, kind Ki
 			return nil, Coverage{}, ErrInvalid
 		}
 		if page.Capability != "supported" {
-			if pageNumber != 0 || len(page.Targets) != 0 || page.Next != "" || page.Complete || page.MissingTargets {
+			if pageNumber != 0 && page.Capability != "permission_denied" || len(page.Targets) != 0 || page.Next != "" || page.Complete || page.MissingTargets {
 				return nil, Coverage{}, ErrInvalid
 			}
 			if err := ctx.Err(); err != nil {

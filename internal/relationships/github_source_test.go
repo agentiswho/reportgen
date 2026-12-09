@@ -16,6 +16,30 @@ type relationGraphFake struct {
 	response github.Response
 }
 
+type relationGraphPermissionLost struct{ calls int }
+
+func (f *relationGraphPermissionLost) Host() string { return "github.com" }
+func (f *relationGraphPermissionLost) IssueRelationshipGraphQL(_ context.Context, req github.IssueRelationshipRequest) (github.Response, error) {
+	f.calls++
+	if f.calls == 1 && req.After == "" {
+		return github.Response{Status: 200, Body: []byte(graphFixture(`"subIssues":{"pageInfo":{"hasNextPage":true,"endCursor":"next"},"nodes":[{"databaseId":31}]}`))}, nil
+	}
+	if f.calls == 2 && req.After == "next" {
+		return github.Response{Status: 200, Partial: true, Body: []byte(graphFixture(`"subIssues":null`)), GraphQLErrors: []github.GraphQLError{{Type: "FORBIDDEN", Path: []string{"repository", "issue", "subIssues"}}}}, &github.Error{Code: "GH_PARTIAL"}
+	}
+	return github.Response{}, errors.New("unexpected request")
+}
+
+func TestGitHubSourceKeepsPriorPagesWhenPermissionIsLost(t *testing.T) {
+	f := &relationGraphPermissionLost{}
+	s := sourceFixture(&relationGraphFake{})
+	s.Client = f
+	obs, coverage, err := CollectPages(context.Background(), s, s.Source, Child)
+	if err != nil || len(obs) != 1 || obs[0].Target.IssueID != "31" || coverage.Capability != "permission_denied" || coverage.Complete || f.calls != 2 {
+		t.Fatal("partial evidence lost")
+	}
+}
+
 func (f *relationGraphFake) Host() string { return "github.com" }
 func (f *relationGraphFake) IssueRelationshipGraphQL(_ context.Context, req github.IssueRelationshipRequest) (github.Response, error) {
 	f.calls = append(f.calls, req)
@@ -74,7 +98,7 @@ func TestGitHubSourcePartialPermissionRequiresVerifiedSource(t *testing.T) {
 	}
 }
 
-func TestGitHubSourcePartialPermissionRejectsMixedErrorsAndLaterPages(t *testing.T) {
+func TestGitHubSourcePartialPermissionRejectsMixedErrors(t *testing.T) {
 	response := github.Response{Status: 200, Partial: true, Body: []byte(graphFixture(`"subIssues":null`)), GraphQLErrors: []github.GraphQLError{{Type: "FORBIDDEN", Path: []string{"repository", "issue", "subIssues"}}, {Type: "UNKNOWN"}}}
 	f := &relationGraphFake{err: &github.Error{Code: "GH_PARTIAL"}, response: response}
 	s := sourceFixture(f)
@@ -82,8 +106,9 @@ func TestGitHubSourcePartialPermissionRejectsMixedErrorsAndLaterPages(t *testing
 		t.Fatal("mixed errors accepted")
 	}
 	f.response.GraphQLErrors = f.response.GraphQLErrors[:1]
-	if _, err := s.RelationshipPage(context.Background(), s.Source, Child, "next"); err == nil {
-		t.Fatal("later page denial accepted as first-page evidence")
+	page, err := s.RelationshipPage(context.Background(), s.Source, Child, "next")
+	if err != nil || page.Capability != "permission_denied" || page.Complete {
+		t.Fatal("verified later-page denial lost")
 	}
 }
 

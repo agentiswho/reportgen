@@ -81,6 +81,21 @@ func TestCollectPagesUnavailableIsNotComplete(t *testing.T) {
 	}
 }
 
+func TestCollectPagesRetainsPriorEvidenceWhenPermissionIsLost(t *testing.T) {
+	a, b := Reference{"1", "10"}, Reference{"1", "20"}
+	s := &pageFixture{pages: map[string]Page{
+		"":     {a, Child, "supported", []Reference{b}, "next", false, false},
+		"next": {a, Child, "permission_denied", nil, "", false, false},
+	}}
+	observed, coverage, err := CollectPages(context.Background(), s, a, Child)
+	if err != nil || len(observed) != 1 || observed[0].Target != b || coverage.Capability != "permission_denied" || coverage.Complete {
+		t.Fatal("partial evidence lost")
+	}
+	if _, err := NormalizeCovered("github", time.Now(), observed, []Coverage{coverage}); err != nil {
+		t.Fatal("partial permission evidence rejected")
+	}
+}
+
 func TestCollectPagesRejectsCyclesAndMismatches(t *testing.T) {
 	a, b := Reference{"1", "10"}, Reference{"1", "20"}
 	for name, pages := range map[string]map[string]Page{
