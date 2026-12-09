@@ -35,6 +35,7 @@ var (
 	ErrInvalidManifest = errors.New("invalid brand manifest")
 	ErrInvalidAsset    = errors.New("invalid brand asset")
 	ErrLimit           = errors.New("brand package limit exceeded")
+	ErrPathUnsupported = errors.New("brand path validation unsupported on this platform")
 )
 
 type FileMetadata struct {
