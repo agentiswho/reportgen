@@ -3,6 +3,7 @@ package relationships
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"unicode/utf8"
 
@@ -33,6 +34,15 @@ func (s *GitHubSource) RelationshipPage(ctx context.Context, ref Reference, kind
 	if err != nil {
 		if ctx.Err() != nil {
 			return Page{}, ctx.Err()
+		}
+		// Return only fixed transport codes. An arbitrary source error might
+		// contain repository data and must never escape this boundary.
+		var transport *github.Error
+		if errors.As(err, &transport) {
+			switch transport.Code {
+			case "GH_AUTH_REQUIRED", "GH_PERMISSION_DENIED", "GH_RATE_LIMITED", "GH_DISABLED":
+				return Page{}, &github.Error{Code: transport.Code}
+			}
 		}
 		return Page{}, ErrInvalid
 	}

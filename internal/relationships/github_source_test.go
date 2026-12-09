@@ -2,6 +2,7 @@ package relationships
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -11,12 +12,34 @@ import (
 type relationGraphFake struct {
 	calls []github.IssueRelationshipRequest
 	pages []string
+	err   error
 }
 
 func (f *relationGraphFake) Host() string { return "github.com" }
 func (f *relationGraphFake) IssueRelationshipGraphQL(_ context.Context, req github.IssueRelationshipRequest) (github.Response, error) {
 	f.calls = append(f.calls, req)
+	if f.err != nil {
+		return github.Response{}, f.err
+	}
 	return github.Response{Status: 200, Body: []byte(f.pages[len(f.calls)-1])}, nil
+}
+
+func TestGitHubSourceClassifiesTransportFailureWithoutLeakingMessages(t *testing.T) {
+	for _, code := range []string{"GH_AUTH_REQUIRED", "GH_PERMISSION_DENIED", "GH_RATE_LIMITED", "GH_DISABLED"} {
+		f := &relationGraphFake{err: &github.Error{Code: code}}
+		s := sourceFixture(f)
+		_, _, err := CollectPages(context.Background(), s, s.Source, Parent)
+		var got *github.Error
+		if !errors.As(err, &got) || got.Code != code {
+			t.Fatal("transport classification lost")
+		}
+	}
+	f := &relationGraphFake{err: errors.New("synthetic private detail")}
+	s := sourceFixture(f)
+	_, _, err := CollectPages(context.Background(), s, s.Source, Parent)
+	if err != ErrInvalid {
+		t.Fatal("untrusted error escaped")
+	}
 }
 func graphFixture(relation string) string {
 	return fmt.Sprintf(`{"viewer":{"databaseId":10},"repository":{"databaseId":20,"name":"repo","nameWithOwner":"owner/repo","owner":{"login":"owner"},"issue":{"databaseId":30,"number":4,%s}}}`, relation)
