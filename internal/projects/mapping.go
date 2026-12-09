@@ -8,6 +8,7 @@ import (
 
 // Mapping records an explicit selector and its resolution within one Project.
 // A missing or ambiguous selector never invents a field or falls back from an ID.
+// An unsupported result identifies observed common metadata, not a usable field.
 type Mapping struct {
 	SelectorKind string  `json:"selector_kind"`
 	Selector     string  `json:"selector"`
@@ -29,17 +30,31 @@ func ResolveMappings(settings map[string]any, project Snapshot) map[string]Mappi
 			result[name] = mapping
 			continue
 		}
-		matches := []string{}
+		type match struct {
+			id          string
+			unsupported bool
+		}
+		matches := []match{}
 		for _, field := range project.Fields {
 			if kind == "id" && field.ID == value || kind == "name" && strings.EqualFold(field.Name, value) {
-				matches = append(matches, field.ID)
+				matches = append(matches, match{id: field.ID})
+			}
+		}
+		if kind == "id" {
+			for _, field := range project.UnsupportedFields {
+				if field.ID == value {
+					matches = append(matches, match{id: field.ID, unsupported: true})
+				}
 			}
 		}
 		mapping := result[name]
 		if len(matches) == 1 {
-			id := matches[0]
+			id := matches[0].id
 			mapping.FieldID = &id
 			mapping.Status = "resolved"
+			if matches[0].unsupported {
+				mapping.Status = "unsupported"
+			}
 		} else if len(matches) == 0 && project.Status != "complete" {
 			mapping.Status = "incomplete"
 		} else if len(matches) > 1 {

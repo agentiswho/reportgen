@@ -41,3 +41,17 @@ func TestMappingsUseProjectOverrideAndPreferID(t *testing.T) {
 		t.Fatal("ambiguous name was resolved")
 	}
 }
+
+func TestMappingReportsKnownUnsupportedFieldByID(t *testing.T) {
+	cfg := map[string]any{"mapping": map[string]any{"default_project_fields": map[string]any{"status": map[string]any{"id": "fieldFuture", "name": "Stage"}}}}
+	project := Snapshot{Status: "partial", Owner: "example", Number: 7, Fields: []Field{{ID: "fieldA", Name: "Stage"}}, UnsupportedFields: []Field{{ID: "fieldFuture", Name: "Future", Type: "ProjectV2Field", DataType: "FUTURE_KIND"}}}
+	mapping := ResolveMappings(cfg, project)["status"]
+	if mapping.Status != "unsupported" || mapping.FieldID == nil || *mapping.FieldID != "fieldFuture" || mapping.SelectorKind != "id" {
+		t.Fatal("known unsupported field was not distinguished from missing evidence")
+	}
+	project.UnsupportedFields = nil
+	mapping = ResolveMappings(cfg, project)["status"]
+	if mapping.Status != "incomplete" || mapping.FieldID != nil {
+		t.Fatal("unobserved ID was inferred from another field")
+	}
+}

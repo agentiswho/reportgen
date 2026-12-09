@@ -14,6 +14,8 @@ The receipt and newly retained snapshots report `observation_consistency: non_at
 
 If GitHub adds an unrecognized data type to the known `ProjectV2Field` type, the collector retains its common metadata and reports partial coverage. It does not assume how to interpret the field. Older normalizers that predate this behavior reject such a snapshot.
 
+Field mapping is not yet connected to collection or queries. The internal resolver distinguishes an ID observed on an unsupported field from an ID absent from an incomplete snapshot; an unsupported match is not a usable field definition. Mapping results and their configuration are not retained with the Project snapshot.
+
 Snapshot compatibility is one-way: the newer collector can normalize previously retained partial multi-select snapshots, but older versions do not recognize a complete multi-select field produced by this collector. An older version fails explicitly when normalizing such a snapshot; downgrading does not make the new snapshot readable by that version.
 
 Select fields store their options in ID order and separately record option IDs in the order observed in the GraphQL response, with source `graphql_response`. That observation is not a guarantee of GitHub UI order. Older snapshots have no order observation; their option order remains unknown. A change only to observed order changes the snapshot content digest. Older readers may ignore the added order metadata and must not be used to preserve it on a new collection.
