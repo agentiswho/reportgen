@@ -3,6 +3,7 @@ package pullrequests
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -54,6 +55,37 @@ func TestClosingIssuesRejectUnpermittedRetainedReferenceBeforeRequest(t *testing
 	_, err := CollectClosingIssues(context.Background(), source, scope, "100", "101", 10, "pr:PR_node", []IssueReference{{ID: "201", Number: 1, RepositoryID: "102", Owner: "other", Repository: "secret"}})
 	if err == nil || len(source.calls) != 0 {
 		t.Fatal("unpermitted retained reference accepted")
+	}
+}
+
+func TestClosingIssuesRejectContradictoryRetainedIdentitiesBeforeRequest(t *testing.T) {
+	scope := Scope{Host: "github.com", Owner: "example", Repository: "app", Include: []string{"app", "other"}}
+	base := IssueReference{ID: "201", Number: 1, RepositoryID: "102", Owner: "example", Repository: "other"}
+	cases := []IssueReference{
+		{ID: "202", Number: 2, RepositoryID: "103", Owner: "example", Repository: "OTHER"},
+		{ID: "202", Number: 2, RepositoryID: "102", Owner: "example", Repository: "app"},
+		{ID: "202", Number: 1, RepositoryID: "102", Owner: "example", Repository: "other"},
+	}
+	if strconv.IntSize == 64 {
+		large := uint64(2147483648)
+		cases = append(cases, IssueReference{ID: "202", Number: int(large), RepositoryID: "102", Owner: "example", Repository: "other"})
+	}
+	for _, other := range cases {
+		source := &closingSourceFixture{}
+		got, err := CollectClosingIssues(context.Background(), source, scope, "100", "101", 10, "pr:PR_node", []IssueReference{base, other})
+		if err == nil || len(source.calls) != 0 || got.Issues != nil {
+			t.Fatal("contradictory retained identity accepted")
+		}
+	}
+}
+
+func TestClosingIssuesAllowsSameIssueNumberInDifferentRepositories(t *testing.T) {
+	source := &closingSourceFixture{pages: []string{closingPage("100", "101", "PR_node", `[{"databaseId":201},{"databaseId":202}]`, false, "")}}
+	scope := Scope{Host: "github.com", Owner: "example", Repository: "app", Include: []string{"app", "other"}}
+	retained := []IssueReference{{ID: "201", Number: 1, RepositoryID: "101", Owner: "example", Repository: "app"}, {ID: "202", Number: 1, RepositoryID: "102", Owner: "example", Repository: "other"}}
+	got, err := CollectClosingIssues(context.Background(), source, scope, "100", "101", 10, "pr:PR_node", retained)
+	if err != nil || len(got.Issues) != 2 || got.Unresolved || len(source.calls) != 1 {
+		t.Fatal("distinct repository issues were not retained", err)
 	}
 }
 

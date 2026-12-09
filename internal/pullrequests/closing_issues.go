@@ -53,16 +53,29 @@ func CollectClosingIssues(ctx context.Context, source ClosingIssuesSource, scope
 		return ClosingIssuesObservation{}, fail("SOURCE_LIMIT")
 	}
 	known := make(map[string]IssueReference, len(retained))
+	sourceName := strings.ToLower(scope.Owner + "/" + scope.Repository)
+	repositoryNames := map[string]string{repositoryID: sourceName}
+	repositoryIDs := map[string]string{sourceName: repositoryID}
+	type numberedIssue struct {
+		repositoryID string
+		number       int
+	}
+	issueNumbers := make(map[numberedIssue]bool, len(retained))
 	for _, ref := range retained {
 		if err := ctx.Err(); err != nil {
 			return ClosingIssuesObservation{}, err
 		}
 		id, e1 := numericID(json.Number(ref.ID))
 		_, e2 := numericID(json.Number(ref.RepositoryID))
-		if e1 != nil || e2 != nil || ref.Number <= 0 || !policy.AllowsRepository(ref.Owner, ref.Repository) || known[id].ID != "" || (strings.EqualFold(ref.Owner, scope.Owner) && strings.EqualFold(ref.Repository, scope.Repository) && ref.RepositoryID != repositoryID) {
+		name := strings.ToLower(ref.Owner + "/" + ref.Repository)
+		number := numberedIssue{ref.RepositoryID, ref.Number}
+		if e1 != nil || e2 != nil || ref.Number <= 0 || int64(ref.Number) > 2147483647 || !policy.AllowsRepository(ref.Owner, ref.Repository) || known[id].ID != "" || issueNumbers[number] || repositoryNames[ref.RepositoryID] != "" && repositoryNames[ref.RepositoryID] != name || repositoryIDs[name] != "" && repositoryIDs[name] != ref.RepositoryID {
 			return ClosingIssuesObservation{}, fail("SCOPE_INVALID")
 		}
 		known[id] = ref
+		repositoryNames[ref.RepositoryID] = name
+		repositoryIDs[name] = ref.RepositoryID
+		issueNumbers[number] = true
 	}
 	result := ClosingIssuesObservation{Issues: []IssueReference{}}
 	seenIDs, seenCursors := map[string]bool{}, map[string]bool{}
