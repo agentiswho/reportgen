@@ -29,6 +29,33 @@ PYTHONDONTWRITEBYTECODE=1 python3 scripts/privacy_scan.py --repo . --staged
 PYTHONDONTWRITEBYTECODE=1 python3 scripts/privacy_scan.py --repo . --base <verified-base-commit-sha>
 ```
 
-The outgoing-range check inspects full trees, filenames, commit messages and author/committer identities of every commit after a verified SHA-1 or SHA-256 ancestor base, including content removed before the current head. CI takes its base SHA from the GitHub event. Git transports and partial-clone lazy fetch are disabled; a missing object blocks inspection without fetching. Replacement objects, grafts and commit-graph optimization are disabled for the history walk. Signature display/verification and filesystem-monitor helpers are disabled so these reads cannot invoke repository-configured helpers. The staged mode checks the full index; it cannot establish future commit metadata. Zero means no selected rule matched; nonzero means blocked. Errors, invalid bases, binary/non-UTF-8 content, recognized archive/document/image/database/font formats, LFS pointers, symlinks/submodules, oversized input and unresolved index entries block inspection. Payload reads reject non-regular files without waiting on FIFOs. Output contains fixed rule identifiers only. No raw scanner reports are uploaded.
+The outgoing-range check inspects full trees, filenames, commit messages and author/committer identities of every commit after a verified SHA-1 or SHA-256 ancestor base, including content removed before the current head. CI takes its base SHA from the GitHub event. Git transports and partial-clone lazy fetch are disabled; a missing object blocks inspection without fetching. Replacement objects, grafts and commit-graph optimization are disabled for the history walk. Signature display/verification and filesystem-monitor helpers are disabled so these reads cannot invoke repository-configured helpers. The staged mode checks the full index; it cannot establish future commit metadata. Zero means no selected rule matched; nonzero means blocked. Errors, invalid bases, binary/non-UTF-8 content, unsupported archive/document/image/database/font formats, LFS pointers, symlinks/submodules, oversized input and unresolved index entries block inspection. A narrowly defined SVG subset is described below; all other SVG remains blocked. Payload reads reject non-regular files without waiting on FIFOs. Output contains fixed rule identifiers only. No raw scanner reports are uploaded.
 
 These are bounded pattern checks, not authorization or data-classification enforcement. They do not prove that private source, confidential context, every encoding, archive/image/PDF metadata or alternate publication tools are safe. Unsupported formats need separate trusted inspection and explicit review rather than blanket exclusions. The caller must supply the authorized payload and verified outgoing base; arbitrary caller control is not a trusted approval binding. Existing public commit identity history remains an owner decision and is not rewritten by these checks.
+
+
+### Restricted static SVG inspection
+
+A `.svg` file can be structurally inspected only if it is UTF-8, at most
+64 KiB, and uses the SVG namespace with no declarations, comments, entities,
+other namespaces, external references, CSS, scripts, metadata or embedded
+assets. At most 128 elements and 12 levels are accepted. The root must provide
+`width`, `height` and `viewBox`; supported children are bare groups, rectangles,
+circles, paths and at most one plain text element. Attribute sets are exact;
+numbers, path commands and colors use a limited grammar. Paths accept only
+`M`, `L`, `H`, `V` and `Z` commands. Text is printable, at most 80 characters
+and cannot contain percent or backslash escapes. Shape bounds, path vertices
+and text origins must lie within the declared viewBox. Any unsupported or ambiguous
+construct is blocked. A name alone is never sufficient for inspection, and
+SVG-like content under a different extension is blocked. The same rules apply
+to payloads, staged files and every outgoing commit tree, including aliases
+sharing one Git blob.
+
+This limited parser and pattern scanner **do not** determine whether an image
+is public or reveal every meaning or encoding in its geometry. A passing scan
+does not authorize publication: independently classify and visually inspect
+the actual image and all transitive content, run the required pinned secret
+scanner on exact bytes, and bind approval to the payload, destination and
+operation. If visual or content inspection is uncertain, block and use the
+security protocol's exact-payload human-review fallback. No runtime-wide
+enforcement is supplied by these scripts.

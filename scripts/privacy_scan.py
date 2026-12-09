@@ -11,6 +11,7 @@ import subprocess
 from urllib.parse import unquote
 
 from security_scan import SafeArgumentParser
+from svg_inspection import inspect_svg, looks_like_svg
 
 
 MAX_BYTES = 10 * 1024 * 1024
@@ -81,6 +82,23 @@ def inspect_name(name):
     return findings
 
 
+def inspect_blob(data):
+    svg_like = looks_like_svg(data)
+    return inspect_text(data), svg_like, svg_like and inspect_svg(data)
+
+
+def inspect_named_content(name, data, blob_inspection=None):
+    """Inspect an exact file name and bytes; an SVG name alone is not clearance."""
+    text_findings, svg_like, safe_svg = blob_inspection or inspect_blob(data)
+    findings = inspect_name(name) | text_findings
+    if PurePosixPath(name).suffix.lower() == ".svg":
+        if safe_svg:
+            findings.discard("UNINSPECTABLE_ARTIFACT")
+    elif svg_like:
+        findings.add("UNINSPECTABLE_ARTIFACT")
+    return findings
+
+
 def git(repo, *args):
     try:
         result = subprocess.run(
@@ -97,7 +115,7 @@ def git(repo, *args):
 
 
 def inspect_git(repo, base=None, staged=False):
-    findings, seen, total = set(), set(), 0
+    findings, seen, total = set(), {}, 0
     if staged:
         trees = [git(repo, "ls-files", "--stage", "-z")]
     else:
@@ -124,15 +142,15 @@ def inspect_git(repo, base=None, staged=False):
             if mode not in {"100644", "100755"} or staged and last != "0":
                 findings.add("UNINSPECTABLE_GIT_ENTRY")
                 continue
-            findings |= inspect_name(raw_name.decode("utf-8"))
-            if oid in seen:
-                continue
-            seen.add(oid)
-            size = int(git(repo, "cat-file", "-s", oid))
-            total += size
-            if size > MAX_BYTES or total > MAX_TOTAL_BYTES:
-                raise InspectionError()
-            findings |= inspect_text(git(repo, "cat-file", "blob", oid))
+            if oid not in seen:
+                size = int(git(repo, "cat-file", "-s", oid))
+                total += size
+                if size > MAX_BYTES or total > MAX_TOTAL_BYTES:
+                    raise InspectionError()
+                blob = git(repo, "cat-file", "blob", oid)
+                seen[oid] = (blob, inspect_blob(blob))
+            blob, inspection = seen[oid]
+            findings |= inspect_named_content(raw_name.decode("utf-8"), blob, inspection)
     return findings
 
 
@@ -160,9 +178,7 @@ def main():
         if args.payload_file is not None and args.repo is None and not args.staged and args.base is None:
             if args.payload_file.is_symlink():
                 raise InspectionError()
-            findings = inspect_text(read_payload(args.payload_file))
-            if args.payload_file.suffix.lower() in ARTIFACT_SUFFIXES:
-                findings.add("UNINSPECTABLE_ARTIFACT")
+            findings = inspect_named_content(args.payload_file.name, read_payload(args.payload_file))
         elif args.repo is not None and args.payload_file is None and (args.staged != bool(args.base)):
             findings = inspect_git(args.repo.resolve(), args.base, args.staged)
         else:
