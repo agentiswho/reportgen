@@ -131,12 +131,21 @@ func Execute(ctx context.Context, args []string, out, errout io.Writer) int {
 		logger.Error("component schema is unavailable", "code", "COMPONENT_SCHEMA_ERROR")
 		return 1
 	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		logger.Error("operation deadline exceeded", "code", "DEADLINE_EXCEEDED")
+		return 1
+	}
 	var invalid configError
 	if errors.As(err, &invalid) {
 		logger.Error("configuration is invalid", "code", "CONFIG_INVALID")
 		return 2
 	}
 	var collectErr collectionError
+	var partial partialCollectionError
+	if errors.As(err, &partial) {
+		logger.Error("collection may be incomplete", "code", "SOURCE_PARTIAL")
+		return 7
+	}
 	if errors.As(err, &collectErr) {
 		logger.Error("issue collection failed", "code", collectErr.code)
 		return 1
