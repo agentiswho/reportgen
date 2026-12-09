@@ -2,6 +2,7 @@ package pullrequests
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -103,6 +104,17 @@ func TestReviewSubmittedBeforeCreationIsInconsistent(t *testing.T) {
 	source := &fakeSource{pages: []string{page}}
 	if _, err := Collect(context.Background(), source, Scope{Host: "github.com", Owner: "example", Repository: "app", Include: []string{"app"}}, "100"); err == nil {
 		t.Fatal("review submitted before creation accepted")
+	}
+}
+
+func TestReviewCreatedBeforePullRequestIsInconsistent(t *testing.T) {
+	review := `[{"id":"review_a","state":"APPROVED","createdAt":"2025-12-31T23:59:59Z","submittedAt":"2026-01-01T01:00:00Z","author":null}]`
+	page := fixtureEnvelope("100", `"pullRequests":`+fixtureConnection(`[`+fixturePR(relations(fixtureConnection(review, false, "")))+`]`, false, ""))
+	source := &fakeSource{pages: []string{page}}
+	got, err := Collect(context.Background(), source, Scope{Host: "github.com", Owner: "example", Repository: "app", Include: []string{"app"}}, "100")
+	var sourceErr *Error
+	if !errors.As(err, &sourceErr) || sourceErr.Code != "SOURCE_INCONSISTENT" || len(got.PullRequests) != 0 {
+		t.Fatal("review created before its PR did not reject the snapshot")
 	}
 }
 

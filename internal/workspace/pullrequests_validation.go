@@ -83,10 +83,13 @@ func canonicalPullRequests(source pullrequests.Snapshot) (pullrequests.Snapshot,
 			if !validOpaqueID(r.ID, "review:") || reviews[r.ID] || !validIssueTime(r.CreatedAt) || r.SubmittedAt != nil && !validIssueTime(*r.SubmittedAt) {
 				return pullrequests.Snapshot{}, nil, failure("SOURCE_INVALID")
 			}
+			reviewCreated, _ := time.Parse(time.RFC3339Nano, r.CreatedAt)
+			if reviewCreated.Before(created) {
+				return pullrequests.Snapshot{}, nil, failure("SOURCE_INCONSISTENT")
+			}
 			if r.SubmittedAt != nil {
-				created, _ := time.Parse(time.RFC3339Nano, r.CreatedAt)
 				submitted, _ := time.Parse(time.RFC3339Nano, *r.SubmittedAt)
-				if submitted.Before(created) {
+				if submitted.Before(reviewCreated) {
 					return pullrequests.Snapshot{}, nil, failure("SOURCE_INCONSISTENT")
 				}
 			}

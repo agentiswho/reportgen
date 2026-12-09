@@ -353,8 +353,12 @@ func (a *accumulator) add(kind int, nodes []json.RawMessage) error {
 			if err != nil || !validTime(v.Created) || v.Submitted != nil && !validTime(*v.Submitted) {
 				return fail("SOURCE_INVALID")
 			}
+			created, _ := time.Parse(time.RFC3339Nano, v.Created)
+			prCreated, _ := time.Parse(time.RFC3339Nano, a.item.CreatedAt)
+			if created.Before(prCreated) {
+				return fail("SOURCE_INCONSISTENT")
+			}
 			if v.Submitted != nil {
-				created, _ := time.Parse(time.RFC3339Nano, v.Created)
 				submitted, _ := time.Parse(time.RFC3339Nano, *v.Submitted)
 				if submitted.Before(created) {
 					return fail("SOURCE_INCONSISTENT")

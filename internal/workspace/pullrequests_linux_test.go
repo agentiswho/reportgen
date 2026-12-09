@@ -128,6 +128,20 @@ func TestPullRequestPersistenceRejectsInvalidReviewTimes(t *testing.T) {
 	}
 }
 
+func TestPullRequestPersistenceRejectsReviewBeforePullRequest(t *testing.T) {
+	cleanConfigEnvironment(t)
+	ctx := context.Background()
+	dir := privateDir(t)
+	if _, err := Initialize(ctx, Options{Path: dir, Owner: "example", OwnerType: "organization", Repositories: []string{"app"}}); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := pullRequestSnapshot("APPROVED")
+	snapshot.PullRequests[0].Reviews[0].CreatedAt = "2025-12-31T23:59:59Z"
+	if _, err := SavePullRequests(ctx, Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}, snapshot, time.Now()); Code(err) != "SOURCE_INCONSISTENT" {
+		t.Fatal("review created before its PR entered storage")
+	}
+}
+
 func TestRequestTimelinePersistsAndRejectsUnsupportedTimes(t *testing.T) {
 	cleanConfigEnvironment(t)
 	ctx := context.Background()
