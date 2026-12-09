@@ -326,8 +326,7 @@ MCP generate_report ─────┘
 | Embedded Assets | embed |
 | Chart Generation | SVG تولیدشده توسط Go |
 | HTML Rendering | html/template |
-| PDF Rendering | Chromium در صورت موفقیت Prototype |
-| Alternative PDF Backend | Typst |
+| PDF Rendering | Chromium یا Chrome نصب‌شده؛ اجرای محلی یا GitHub Actions کاربر |
 | Testing | Go Testing |
 | Distribution | Binary و GoReleaser یا Workflow معادل |
 | CI/CD | GitHub Actions |
@@ -350,9 +349,11 @@ github.com/modelcontextprotocol/go-sdk
 
 ## ۷.۱. انتخاب PDF Renderer
 
-یک Prototype واقعی برای مقایسه Chromium و Typst ایجاد کن.
+تصمیم تأییدشدهٔ مالک: تنها Backend نسخه MVP، Chromium/Chrome است. مقایسه یا انتخاب دوبارهٔ Backend پیش‌نیاز اجرا نیست. پیاده‌سازی و کیفیت خروجی همچنان باید راستی‌آزمایی شوند.
 
-Prototype باید شامل موارد زیر باشد:
+ReportGen یک بستهٔ گزارش مستقل شامل HTML، CSS و دارایی‌های محلی مجاز مانند فونت و تصویر آماده می‌کند. یک رندرکنندهٔ مشترک این بسته را محلی با Chrome/Chromium نصب‌شده یا در GitHub Actions مخزن خود کاربر به PDF تبدیل می‌کند و خروجی Actions را به‌صورت artifact ارائه می‌دهد. اجرای Actions و انتقال داده به آن با انتخاب آگاهانهٔ کاربر است. نسخه‌ها و وابستگی‌های محیط Actions باید کنترل شوند؛ رندر بسته به اتصال شبکه نیاز نداشته باشد.
+
+یک نمونهٔ واقعی برای اعتبارسنجی Backend انتخاب‌شده باید شامل موارد زیر باشد:
 
 - متن فارسی و انگلیسی ترکیبی.
 - جدول چندصفحه‌ای.
@@ -365,13 +366,11 @@ Prototype باید شامل موارد زیر باشد:
 - سند راست‌به‌چپ.
 - متن قابل انتخاب و جستجو در PDF.
 
-Chromium به دلیل امکان استفاده از HTML/CSS مشترک برای PDF و HTML، انتخاب اولیه پیشنهادی است.
-
-اما تصمیم نهایی را بر اساس نتایج Prototype ثبت کن.
-
 در MVP فقط یک PDF Backend کامل پیاده‌سازی کن.
 
-اگر Chromium یا Typst نیازمند نصب جداگانه باشد، `reportgen doctor` باید آن را بررسی کند و راهنمای نصب ارائه دهد.
+`reportgen doctor` باید در صورت نبود Chrome/Chromium محلی راهنمای نصب ارائه دهد؛ کاربر بتواند مسیر مرورگر نصب‌شده را مشخص کند.
+
+در هر دو محیط، نمایش، صفحه‌بندی، استخراج، انتخاب و جستجوی متن فارسی، انگلیسی و ترکیبی را با نمونهٔ واقعی بررسی کن. انتخاب Chromium تضمین رفتار تمام PDFخوان‌ها نیست؛ محدودیت مشاهده‌شده را صادقانه گزارش کن. Sandbox مرورگر به‌طور پیش‌فرض حفظ شود.
 
 ابزار نباید بدون اجازه کاربر Dependency خارجی دانلود یا نصب کند.
 

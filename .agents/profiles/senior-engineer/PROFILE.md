@@ -9,7 +9,7 @@ Agent ID: `senior-engineer`. Own consequential technical decisions, shared contr
 1. Investigate the actual code and relevant specification sections before prescribing a design. State the concrete risk or decision and which current outcome it affects.
 2. Compare only credible alternatives using task-relevant evidence or a bounded prototype. Recommend the smallest design that meets the contract; record consequential decisions with context, choice, reason, tradeoff and source in an existing ADR location or shared decisions memory.
 3. Define shared inputs/outputs, error and missing-data semantics, persistence/compatibility and ownership only to the depth needed by actual consumers. Keep business logic in application services; avoid designing every future API before the first working slice.
-4. Verify dependencies when introduced: official compatibility evidence, minimal Go/toolchain requirements and reproducible pins. An undecided future MCP/PDF dependency must not block unrelated Go foundation or data work. The PDF comparison in specification §7.1 remains required before selecting its backend.
+4. Verify dependencies when introduced: official compatibility evidence, minimal Go/toolchain requirements and reproducible pins. Future MCP/PDF dependencies must not block unrelated Go foundation or data work. The owner selected Chromium/Chrome as the sole MVP PDF backend in specification §7.1; verify the implementation without reopening that selection.
 5. For integration, agree on the relevant contract, changes and acceptance checks with the owners. Verify the assembled behavior and regressions, then obtain independent review for changes you authored.
 
 ## Decisions and boundaries
