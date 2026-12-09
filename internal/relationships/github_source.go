@@ -15,6 +15,10 @@ type RelationshipGraphSource interface {
 	IssueRelationshipGraphQL(context.Context, github.IssueRelationshipRequest) (github.Response, error)
 }
 
+// ErrRelationshipUnsupported identifies a missing schema field. A schema
+// failure does not establish access to, or capability for, a particular issue.
+var ErrRelationshipUnsupported = errors.New("RELATIONSHIP_UNSUPPORTED")
+
 // GitHubSource binds requests to one retained source and a known principal.
 // Targets maps already retained issue IDs to their repository identities; it
 // must not be populated by fetching target repositories for this operation.
@@ -35,9 +39,21 @@ func (s *GitHubSource) RelationshipPage(ctx context.Context, ref Reference, kind
 		if ctx.Err() != nil {
 			return Page{}, ctx.Err()
 		}
+		var transport *github.Error
+		field := map[Kind]string{Parent: "parent", Child: "subIssues", BlockedBy: "blockedBy", Blocking: "blocking"}[kind]
+		if errors.As(err, &transport) && transport.Code == "GH_REQUEST_FAILED" && response.Status == 200 && !response.Partial && len(response.GraphQLErrors) > 0 {
+			unsupported := true
+			for _, problem := range response.GraphQLErrors {
+				if problem.Type != "RELATIONSHIP_FIELD_UNSUPPORTED:"+field {
+					unsupported = false
+				}
+			}
+			if unsupported {
+				return Page{}, ErrRelationshipUnsupported
+			}
+		}
 		// Return only fixed transport codes. An arbitrary source error might
 		// contain repository data and must never escape this boundary.
-		var transport *github.Error
 		if errors.As(err, &transport) {
 			switch transport.Code {
 			case "GH_AUTH_REQUIRED", "GH_PERMISSION_DENIED", "GH_RATE_LIMITED", "GH_DISABLED":

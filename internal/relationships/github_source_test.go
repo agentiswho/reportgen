@@ -10,18 +10,38 @@ import (
 )
 
 type relationGraphFake struct {
-	calls []github.IssueRelationshipRequest
-	pages []string
-	err   error
+	calls    []github.IssueRelationshipRequest
+	pages    []string
+	err      error
+	response github.Response
 }
 
 func (f *relationGraphFake) Host() string { return "github.com" }
 func (f *relationGraphFake) IssueRelationshipGraphQL(_ context.Context, req github.IssueRelationshipRequest) (github.Response, error) {
 	f.calls = append(f.calls, req)
 	if f.err != nil {
-		return github.Response{}, f.err
+		return f.response, f.err
 	}
 	return github.Response{Status: 200, Body: []byte(f.pages[len(f.calls)-1])}, nil
+}
+
+func TestGitHubSourceUnsupportedIsSpecificToRequestedField(t *testing.T) {
+	for _, tc := range []struct {
+		field   string
+		partial bool
+		want    error
+	}{
+		{"parent", false, ErrRelationshipUnsupported},
+		{"blocking", false, ErrInvalid},
+		{"parent", true, ErrInvalid},
+	} {
+		f := &relationGraphFake{err: &github.Error{Code: "GH_REQUEST_FAILED"}, response: github.Response{Status: 200, Partial: tc.partial, GraphQLErrors: []github.GraphQLError{{Type: "RELATIONSHIP_FIELD_UNSUPPORTED:" + tc.field}}}}
+		s := sourceFixture(f)
+		_, _, err := CollectPages(context.Background(), s, s.Source, Parent)
+		if err != tc.want {
+			t.Fatal("incorrect unsupported classification")
+		}
+	}
 }
 
 func TestGitHubSourceClassifiesTransportFailureWithoutLeakingMessages(t *testing.T) {

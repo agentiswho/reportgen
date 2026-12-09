@@ -52,3 +52,20 @@ func TestRelationshipQueryRestrictsTargetFieldsAndScope(t *testing.T) {
 		}
 	}
 }
+
+func TestRelationshipUnsupportedFieldsAreClassifiedWithoutMessages(t *testing.T) {
+	for _, field := range []string{"parent", "subIssues", "blockedBy", "blocking", "unrelated"} {
+		raw := `HTTP/2.0 200 OK\r\n\r\n{"errors":[{"message":"synthetic private detail","extensions":{"code":"undefinedField","typeName":"Issue","fieldName":"` + field + `"}}]}`
+		response, err := parseResponse(execution{stdout: []byte(strings.ReplaceAll(raw, `\r\n`, "\r\n"))}, true)
+		if err == nil || len(response.GraphQLErrors) != 1 {
+			t.Fatal("missing schema failure")
+		}
+		want := "RELATIONSHIP_FIELD_UNSUPPORTED:" + field
+		if field == "unrelated" {
+			want = "UNKNOWN"
+		}
+		if response.GraphQLErrors[0].Type != want {
+			t.Fatal("schema failure classified incorrectly")
+		}
+	}
+}

@@ -520,6 +520,12 @@ func parseResponse(execResult execution, graphql bool) (Response, error) {
 			if problem.Extensions.Code == "undefinedField" && problem.Extensions.TypeName == "Issue" && problem.Extensions.FieldName == "issueType" {
 				kind = "ISSUE_TYPE_UNSUPPORTED"
 			}
+			if problem.Extensions.Code == "undefinedField" && problem.Extensions.TypeName == "Issue" {
+				switch problem.Extensions.FieldName {
+				case "parent", "subIssues", "blockedBy", "blocking":
+					kind = "RELATIONSHIP_FIELD_UNSUPPORTED:" + problem.Extensions.FieldName
+				}
+			}
 			result.GraphQLErrors = append(result.GraphQLErrors, GraphQLError{Type: kind, Path: safeGraphQLPath(problem.Path)})
 			if kind == "FORBIDDEN" {
 				result.Capability = PermissionDenied
