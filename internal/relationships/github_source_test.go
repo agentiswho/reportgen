@@ -44,6 +44,49 @@ func TestGitHubSourceUnsupportedIsSpecificToRequestedField(t *testing.T) {
 	}
 }
 
+func TestGitHubSourcePartialPermissionRequiresVerifiedSource(t *testing.T) {
+	for _, tc := range []struct {
+		name, principal, relation string
+		path                      []string
+		want                      string
+	}{
+		{"verified denial", "10", `"parent":null`, []string{"repository", "issue", "parent"}, "permission_denied"},
+		{"wrong principal", "11", `"parent":null`, []string{"repository", "issue", "parent"}, ""},
+		{"wrong field", "10", `"parent":null`, []string{"repository", "issue", "blocking"}, ""},
+		{"data alongside denial", "10", `"parent":{"databaseId":31}`, []string{"repository", "issue", "parent"}, ""},
+		{"missing field", "10", `"other":null`, []string{"repository", "issue", "parent"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &relationGraphFake{err: &github.Error{Code: "GH_PARTIAL"}, response: github.Response{Status: 200, Partial: true, Body: []byte(graphFixture(tc.relation)), GraphQLErrors: []github.GraphQLError{{Type: "FORBIDDEN", Path: tc.path}}}}
+			s := sourceFixture(f)
+			s.Principal = tc.principal
+			obs, coverage, err := CollectPages(context.Background(), s, s.Source, Parent)
+			if tc.want == "" {
+				if err == nil {
+					t.Fatal("invalid denial accepted")
+				}
+				return
+			}
+			if err != nil || len(obs) != 0 || coverage.Capability != tc.want || coverage.Complete {
+				t.Fatal("verified denial lost")
+			}
+		})
+	}
+}
+
+func TestGitHubSourcePartialPermissionRejectsMixedErrorsAndLaterPages(t *testing.T) {
+	response := github.Response{Status: 200, Partial: true, Body: []byte(graphFixture(`"subIssues":null`)), GraphQLErrors: []github.GraphQLError{{Type: "FORBIDDEN", Path: []string{"repository", "issue", "subIssues"}}, {Type: "UNKNOWN"}}}
+	f := &relationGraphFake{err: &github.Error{Code: "GH_PARTIAL"}, response: response}
+	s := sourceFixture(f)
+	if _, err := s.RelationshipPage(context.Background(), s.Source, Child, ""); err == nil {
+		t.Fatal("mixed errors accepted")
+	}
+	f.response.GraphQLErrors = f.response.GraphQLErrors[:1]
+	if _, err := s.RelationshipPage(context.Background(), s.Source, Child, "next"); err == nil {
+		t.Fatal("later page denial accepted as first-page evidence")
+	}
+}
+
 func TestGitHubSourceClassifiesTransportFailureWithoutLeakingMessages(t *testing.T) {
 	for _, code := range []string{"GH_AUTH_REQUIRED", "GH_PERMISSION_DENIED", "GH_RATE_LIMITED", "GH_DISABLED"} {
 		f := &relationGraphFake{err: &github.Error{Code: code}}

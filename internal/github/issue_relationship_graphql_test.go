@@ -69,3 +69,11 @@ func TestRelationshipUnsupportedFieldsAreClassifiedWithoutMessages(t *testing.T)
 		}
 	}
 }
+
+func TestRelationshipPermissionPathIsRetainedSafely(t *testing.T) {
+	raw := `HTTP/2.0 200 OK\r\n\r\n{"data":{"viewer":{"databaseId":10}},"errors":[{"type":"FORBIDDEN","path":["repository","issue","parent"],"message":"synthetic private detail"}]}`
+	response, err := parseResponse(execution{stdout: []byte(strings.ReplaceAll(raw, `\r\n`, "\r\n"))}, true)
+	if code(err) != "GH_PARTIAL" || len(response.GraphQLErrors) != 1 || strings.Join(response.GraphQLErrors[0].Path, "/") != "repository/issue/parent" {
+		t.Fatal("permission path lost")
+	}
+}

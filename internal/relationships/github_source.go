@@ -35,12 +35,13 @@ func (s *GitHubSource) RelationshipPage(ctx context.Context, ref Reference, kind
 		return Page{}, ErrInvalid
 	}
 	response, err := s.Client.IssueRelationshipGraphQL(ctx, github.IssueRelationshipRequest{Owner: s.Owner, Repository: s.Repository, Number: s.Number, Kind: string(kind), After: after})
+	field := map[Kind]string{Parent: "parent", Child: "subIssues", BlockedBy: "blockedBy", Blocking: "blocking"}[kind]
+	denied := false
 	if err != nil {
 		if ctx.Err() != nil {
 			return Page{}, ctx.Err()
 		}
 		var transport *github.Error
-		field := map[Kind]string{Parent: "parent", Child: "subIssues", BlockedBy: "blockedBy", Blocking: "blocking"}[kind]
 		if errors.As(err, &transport) && transport.Code == "GH_REQUEST_FAILED" && response.Status == 200 && !response.Partial && len(response.GraphQLErrors) > 0 {
 			unsupported := true
 			for _, problem := range response.GraphQLErrors {
@@ -52,6 +53,14 @@ func (s *GitHubSource) RelationshipPage(ctx context.Context, ref Reference, kind
 				return Page{}, ErrRelationshipUnsupported
 			}
 		}
+		if errors.As(err, &transport) && transport.Code == "GH_PARTIAL" && response.Status == 200 && response.Partial && after == "" && len(response.GraphQLErrors) > 0 {
+			denied = true
+			for _, problem := range response.GraphQLErrors {
+				if problem.Type != "FORBIDDEN" || strings.Join(problem.Path, "/") != "repository/issue/"+field {
+					denied = false
+				}
+			}
+		}
 		// Return only fixed transport codes. An arbitrary source error might
 		// contain repository data and must never escape this boundary.
 		if errors.As(err, &transport) {
@@ -60,9 +69,11 @@ func (s *GitHubSource) RelationshipPage(ctx context.Context, ref Reference, kind
 				return Page{}, &github.Error{Code: transport.Code}
 			}
 		}
-		return Page{}, ErrInvalid
+		if !denied {
+			return Page{}, ErrInvalid
+		}
 	}
-	if response.Status != 200 || response.Partial || len(response.GraphQLErrors) != 0 || !utf8.Valid(response.Body) {
+	if response.Status != 200 || !denied && (response.Partial || len(response.GraphQLErrors) != 0) || !utf8.Valid(response.Body) {
 		return Page{}, ErrInvalid
 	}
 	var data struct {
@@ -122,6 +133,12 @@ func (s *GitHubSource) RelationshipPage(ctx context.Context, ref Reference, kind
 		raw = r.Issue.BlockedBy
 	case Blocking:
 		raw = r.Issue.Blocking
+	}
+	if denied {
+		if string(raw) != "null" {
+			return Page{}, ErrInvalid
+		}
+		return Page{Source: ref, Kind: kind, Capability: "permission_denied"}, nil
 	}
 	if len(raw) == 0 {
 		return Page{}, ErrInvalid

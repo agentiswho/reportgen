@@ -607,7 +607,7 @@ func safeGraphQLPath(path []any) []string {
 			return nil
 		}
 		switch name {
-		case "organization", "user", "projectV2", "id", "number", "repository", "issues", "nodes", "issueType":
+		case "organization", "user", "projectV2", "id", "number", "repository", "issue", "issues", "nodes", "issueType", "parent", "subIssues", "blockedBy", "blocking":
 			result = append(result, name)
 		default:
 			return nil
