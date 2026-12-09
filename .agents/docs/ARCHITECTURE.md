@@ -42,7 +42,7 @@ Arrows show conceptual data flow, not Go imports. CLI and MCP invoke the same ap
 | `internal/report`, `renderer` | Prepare/instance/manifest, semantic compilation, layout, HTML/SVG and selected PDF rendering |
 | `internal/policy`, `security`, `errors`, `diagnostics`, `logging` | Shared permission enforcement, safe inputs/outputs and structured, redacted failure evidence |
 
-The stack is Go, Cobra, SQLite with a pure Go driver, YAML/JSON Schema with semantic validation, the official Go MCP SDK, standard-library logging/templates/embedding and Go-generated SVG. Exact package versions and the PDF backend need the evidence described in [dependencies](DEPENDENCIES.md) and [open questions](OPEN-QUESTIONS.md).
+The stack is Go, Cobra, SQLite with a pure Go driver, YAML/JSON Schema with semantic validation, the official Go MCP SDK, standard-library logging/templates/embedding and Go-generated SVG. The selected PDF backend is Chromium/Chrome; exact package versions and implementation evidence remain subject to [dependencies](DEPENDENCIES.md) and [reporting](REPORTING.md).
 
 ## Contracts between the parts
 

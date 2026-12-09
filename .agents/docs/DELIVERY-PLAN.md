@@ -24,7 +24,7 @@ The source roadmap separates a usable data product from the reporting extension.
 | 4 — Analytics/query | Versioned metrics, progress/effort/duration, chart data, structured query and agent export | Independently calculable datasets produce correct, scoped, quality-aware results and usable bounded exports |
 | 5 — MCP data server | Local stdio workspace/collection/query/metric/history/chart/export operations | An agent can ask about project data and receive chart data without a PDF renderer; independently useful data release |
 | 6 — Components/templates | Descriptors/registries/schema, versioning, data binding, narrative slots, brands and publication policy | Different audience structures can be defined through the same declarative component model, with safe validation and immutable approved versions |
-| 7 — Report rendering | PDF comparison/selection, HTML/SVG, localization/pagination, prepare/generate and artifacts/manifests | Produce appropriate client and engineering reports from one pinned dataset, with readable English/Persian layout and retained provenance |
+| 7 — Report rendering | Selected Chromium PDF backend, HTML/SVG, localization/pagination, prepare/generate and artifacts/manifests | Produce appropriate client and engineering reports from one pinned dataset, with readable English/Persian layout and retained provenance |
 | 8 — MCP report tools | Component/template discovery, validate/save/preview, prepare/generate and artifact metadata | An agent creates a valid template and reuses it on a later report without redesigning its structure |
 | 9 — Hardening/distribution | Performance, security/visual regressions, docs, release workflow and platform verification | Full applicable acceptance and measured platform/security/performance evidence support an authorized distribution |
 | 10 — Advanced | Advanced forecasting/capacity, other resources/providers, remote MCP, marketplace and needed webhooks | Separately scoped later outcomes; no prerequisite chain into MVP |
@@ -48,7 +48,7 @@ These are target outcomes, not completed milestones or an exhaustive issue backl
 | Stable identity, membership and persistence semantics | The data collectors/sync/query contracts using those entities |
 | Completion/effort/history policy | The affected metric and comparison, with explicit fixture expectations |
 | Component/query schema and publication rules | The corresponding template validation and report data path |
-| Chromium/Typst prototype decision | Final PDF backend implementation; not data-only work |
+| Owner-selected Chromium/Chrome backend | Implement and verify local and user-selected Actions rendering; not a data-only prerequisite or a new backend-selection exercise |
 | License, target-platform evidence and release authority | Public distribution; not unrelated local implementation |
 
 [OPEN-QUESTIONS.md](OPEN-QUESTIONS.md) and [DEPENDENCIES.md](DEPENDENCIES.md) explain the remaining choices. Avoid requiring every future package/API/schema decision before a first slice. Start prerequisites differ from merge/release gates. Independent work is possible only with clear scope/file ownership and available authorized coordination; no separate role is required for every internal step.

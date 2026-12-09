@@ -14,10 +14,10 @@ Source: [master specification](MASTER-IMPLEMENTATION-PROMPT.md), §§7, 35, 38�
 | Narrative | Goldmark or a compatible Markdown parser | Restricted features, sanitization and binding contract; [official repository](https://github.com/yuin/goldmark) |
 | GitHub transport | Installed GitHub CLI, requests through `gh api` | Current flags/headers/auth behavior, host API/schema/capabilities and read-only least-privilege queries; [CLI reference](https://cli.github.com/manual/gh_api) |
 | Charts/HTML/assets | Go-generated SVG, trusted `html/template`, embedded/local assets | Safe SVG/HTML generation, font licensing and offline asset availability |
-| PDF | Chromium candidate versus Typst alternative | Real comparison under §7.1, one selected backend, version/fonts/isolation and reproduction controls |
+| PDF | Chromium/Chrome, selected by the owner as the sole MVP backend | Installed local browser or user-selected GitHub Actions environment, pinned compatible versions, fonts, sandboxing, offline rendering and reproduction controls |
 | CI/distribution | GitHub Actions; GoReleaser or equivalent release workflow | Reproducible pins, checks, target-platform evidence, permissions and authorized release trigger |
 
-The source does not select exact package versions, a YAML/JSON Schema library or the final PDF backend. Protocol compatibility is separate from the SDK's Go/runtime compatibility. Official links are references to consult for the affected implementation; no current-version recommendation is implied here.
+The source does not select exact package versions or a YAML/JSON Schema library. The owner selected Chromium/Chrome for PDF; the implementation and version remain to be verified. Protocol compatibility is separate from the SDK's Go/runtime compatibility. Official links are references to consult for the affected implementation; no current-version recommendation is implied here.
 
 ## Add dependencies with the feature
 

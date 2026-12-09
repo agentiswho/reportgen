@@ -61,7 +61,7 @@ The same snapshot can support a detailed engineering report and a concise client
 
 ## Product scope
 
-The initial delivery spans durable GitHub collection/synchronization, historical snapshots/baselines, deterministic analytics, bounded queries, chart data, agent export and local MCP, followed by reusable components/templates, brands, narrative slots and controlled HTML/PDF rendering. Persian RTL and English LTR are required report targets. Only one PDF backend is fully implemented for MVP, selected through the required Chromium/Typst comparison.
+The initial delivery spans durable GitHub collection/synchronization, historical snapshots/baselines, deterministic analytics, bounded queries, chart data, agent export and local MCP, followed by reusable components/templates, brands, narrative slots and controlled HTML/PDF rendering. Persian RTL and English LTR are required report targets. The owner selected Chromium/Chrome as the sole MVP PDF backend, running locally or in the user's GitHub Actions from a prepared report package; see [reporting](REPORTING.md). This is an approved target, not a claim of implementation.
 
 Phase 5 of the source roadmap is independently useful: an agent can ask about project data without a PDF renderer. Report generation extends that foundation; the complete initial product still needs the applicable reporting, security and distribution acceptance evidence.
 
