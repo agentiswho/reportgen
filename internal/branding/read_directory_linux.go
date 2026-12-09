@@ -34,12 +34,12 @@ func ReadDirectory(root *os.Root, name string) (Package, error) {
 	defer dir.Close()
 	files := make(map[string][]byte)
 	count, total := 0, 0
-	if err := readDirectoryFiles(dir, "", files, &count, &total); err != nil {
+	if err := readDirectoryFiles(dir, dir, "", files, &count, &total); err != nil {
 		return Package{}, err
 	}
 	return validatedPackage(files)
 }
-func readDirectoryFiles(dir *os.File, prefix string, files map[string][]byte, count, total *int) error {
+func readDirectoryFiles(anchor, dir *os.File, prefix string, files map[string][]byte, count, total *int) error {
 	entries, err := dir.ReadDir(MaxFiles - *count + 1)
 	if err != nil && err != io.EOF {
 		return ErrInvalidPackage
@@ -57,12 +57,12 @@ func readDirectoryFiles(dir *os.File, prefix string, files map[string][]byte, co
 		if !validPackagePath(rel) {
 			return ErrInvalidPackage
 		}
-		file, info, err := openPackageEntry(dir, name)
+		file, info, err := openPackageEntry(anchor, rel)
 		if err != nil {
 			return ErrInvalidPackage
 		}
 		if info.IsDir() {
-			err = readDirectoryFiles(file, rel, files, count, total)
+			err = readDirectoryFiles(anchor, file, rel, files, count, total)
 			file.Close()
 			if err != nil {
 				return err
@@ -87,7 +87,8 @@ func readDirectoryFiles(dir *os.File, prefix string, files map[string][]byte, co
 	return nil
 }
 
-// Open an O_PATH handle first so special devices and FIFOs are never opened
+// Open each entry relative to the selected root, even if a previously opened
+// child directory is moved. O_PATH avoids opening special devices or FIFOs
 // for reading. Reopen only an already-pinned regular file or directory through
 // the kernel descriptor path, then verify it refers to the same inode.
 func openPackageEntry(dir *os.File, name string) (*os.File, os.FileInfo, error) {

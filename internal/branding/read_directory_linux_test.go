@@ -90,3 +90,40 @@ func TestReadDirectoryRejectsFIFO(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestReadDirectoryDoesNotReadRelocatedChild(t *testing.T) {
+	parent := t.TempDir()
+	selected := filepath.Join(parent, "selected")
+	outside := filepath.Join(parent, "outside")
+	if err := os.Mkdir(selected, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(outside, 0700); err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(selected, "assets")
+	if err := os.Mkdir(child, 0700); err != nil {
+		t.Fatal(err)
+	}
+	pinned, err := os.Open(child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pinned.Close()
+	if err := os.Rename(child, filepath.Join(outside, "moved")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "moved", "synthetic.txt"), []byte("synthetic"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	anchor, err := os.Open(selected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer anchor.Close()
+	files := make(map[string][]byte)
+	count, total := 0, 0
+	if err := readDirectoryFiles(anchor, pinned, "assets", files, &count, &total); !errors.Is(err, ErrInvalidPackage) {
+		t.Fatal("relocated directory entry was read")
+	}
+}
