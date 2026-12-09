@@ -243,6 +243,15 @@ func Show(ctx context.Context, opts Options) (Info, error) {
 }
 
 func showVersion(ctx context.Context, opts Options, expectedVersion int) (Info, error) {
+	return inspectVersion(ctx, opts, expectedVersion, true)
+}
+
+// Inspect checks workspace state without recovering journals or changing files.
+func Inspect(ctx context.Context, opts Options) (Info, error) {
+	return inspectVersion(ctx, opts, schemaVersion, false)
+}
+
+func inspectVersion(ctx context.Context, opts Options, expectedVersion int, recover bool) (Info, error) {
 	root, abs, err := openRoot(opts.Path, false)
 	if err != nil {
 		return Info{}, err
@@ -284,8 +293,24 @@ func showVersion(ctx context.Context, opts Options, expectedVersion int) (Info, 
 		return Info{}, err
 	}
 	defer store.Close()
-	if err := recoverDatabase(ctx, store, timeout); err != nil {
-		return Info{}, err
+	if recover {
+		if err := recoverDatabase(ctx, store, timeout); err != nil {
+			return Info{}, err
+		}
+	} else if entry, err := store.Lstat(databaseName + "-journal"); err == nil {
+		if entry.Mode()&os.ModeSymlink != 0 {
+			return Info{}, failure("PATH_NOT_ALLOWED")
+		}
+		busy, err := journalWriterBusy(store)
+		if err != nil {
+			return Info{}, err
+		}
+		if busy {
+			return Info{}, failure("WORKSPACE_BUSY")
+		}
+		return Info{}, failure("DATABASE_RECOVERY_REQUIRED")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return Info{}, failure("DATABASE_ERROR")
 	}
 	db, err := openDatabase(ctx, store, true, timeout)
 	if err != nil {
@@ -340,6 +365,23 @@ func showVersion(ctx context.Context, opts Options, expectedVersion int) (Info, 
 	resultInfo := info(id, created, status)
 	resultInfo.DatabaseSchemaVersion = version
 	return resultInfo, nil
+}
+
+// Configuration reads the effective workspace configuration without mutation.
+func Configuration(opts Options) (config.Result, error) {
+	root, abs, err := openRoot(opts.Path, false)
+	if err != nil {
+		return config.Result{}, err
+	}
+	defer root.Close()
+	data, exists, err := readConfig(root)
+	if err != nil {
+		return config.Result{}, err
+	}
+	if !exists {
+		return config.Result{}, failure("WORKSPACE_NOT_FOUND")
+	}
+	return loadConfig(abs, data)
 }
 
 // BindPrincipal binds an unbound workspace once a trusted authentication

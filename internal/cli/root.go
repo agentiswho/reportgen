@@ -60,7 +60,7 @@ func Execute(ctx context.Context, args []string, out, errout io.Writer) int {
 	root.AddCommand(completionCommandTree(root))
 	root.AddCommand(configCommand(&format))
 	root.AddCommand(componentCommand(&format))
-	root.AddCommand(initCommand(&format), workspaceCommand(&format), collectCommand(&format), queryCommand(&format))
+	root.AddCommand(initCommand(&format), workspaceCommand(&format), doctorCommand(&format), collectCommand(&format), queryCommand(&format))
 	root.AddCommand(&cobra.Command{
 		Use: "version", Short: "Show build and runtime information", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -129,6 +129,11 @@ func Execute(ctx context.Context, args []string, out, errout io.Writer) int {
 	}
 	if errors.Is(err, components.ErrSchemaUnavailable) {
 		logger.Error("component schema is unavailable", "code", "COMPONENT_SCHEMA_ERROR")
+		return 1
+	}
+	var doctorErr doctorNotReady
+	if errors.As(err, &doctorErr) {
+		logger.Error("requested feature is not ready", "code", "DOCTOR_NOT_READY")
 		return 1
 	}
 	var invalid configError

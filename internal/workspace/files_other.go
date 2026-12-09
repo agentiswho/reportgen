@@ -4,6 +4,10 @@ package workspace
 
 import "os"
 
+func journalWriterBusy(*os.Root) (bool, error) {
+	return false, failure("WORKSPACE_PLATFORM_UNSUPPORTED")
+}
+
 func openRoot(string, bool) (*os.Root, string, error) {
 	return nil, "", failure("WORKSPACE_PLATFORM_UNSUPPORTED")
 }

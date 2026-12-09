@@ -7,12 +7,27 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"golang.org/x/sys/unix"
 )
+
+// journalWriterBusy checks the SQLite reserved lock without acquiring it.
+func journalWriterBusy(store *os.Root) (bool, error) {
+	f, err := openFileAt(store, databaseName, os.O_RDONLY, 0, true)
+	if err != nil {
+		return false, failure("DATABASE_ERROR")
+	}
+	defer f.Close()
+	lock := unix.Flock_t{Type: unix.F_WRLCK, Whence: io.SeekStart, Start: reservedByte, Len: 1}
+	if err := unix.FcntlFlock(f.Fd(), unix.F_OFD_GETLK, &lock); err != nil {
+		return false, failure("DATABASE_ERROR")
+	}
+	return lock.Type != unix.F_UNLCK, nil
+}
 
 // openRoot uses openat2 without following symlinks. The returned descriptor
 // continues to refer to the selected directory even if an ancestor is moved.

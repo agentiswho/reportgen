@@ -629,6 +629,28 @@ type Health struct {
 
 var ghVersion = regexp.MustCompile(`^gh version ([0-9]+)\.([0-9]+)\.([0-9]+)(?:\s|$)`)
 
+// ProbeVersion checks the local CLI independently of workspace configuration.
+func ProbeVersion(ctx context.Context) (Health, error) {
+	c := &Client{gh: "gh", config: Config{Timeout: 30 * time.Second, MaxStdout: 4 << 20, MaxStderr: 64 << 10}}
+	return c.ProbeVersion(ctx)
+}
+
+// ProbeVersion verifies the local CLI without contacting GitHub.
+func (c *Client) ProbeVersion(ctx context.Context) (Health, error) {
+	h := Health{Capabilities: map[string]Capability{"gh": Unknown, "authentication": Unknown}}
+	version, err := c.verifiedVersion(ctx)
+	if err != nil {
+		var typed *Error
+		if errors.As(err, &typed) && typed.Code == "GH_UNSUPPORTED_VERSION" {
+			h.Capabilities["gh"] = Unsupported
+		}
+		return h, err
+	}
+	h.Version = version
+	h.Capabilities["gh"] = Supported
+	return h, nil
+}
+
 func (c *Client) verifiedVersion(ctx context.Context) (string, error) {
 	executable, err := c.pin()
 	if err != nil {
