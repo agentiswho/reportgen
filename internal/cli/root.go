@@ -60,6 +60,7 @@ func Execute(ctx context.Context, args []string, out, errout io.Writer) int {
 	root.AddCommand(completionCommandTree(root))
 	root.AddCommand(configCommand(&format))
 	root.AddCommand(componentCommand(&format))
+	root.AddCommand(brandCommand(&format))
 	root.AddCommand(initCommand(&format), workspaceCommand(&format), collectCommand(&format), queryCommand(&format))
 	root.AddCommand(&cobra.Command{
 		Use: "version", Short: "Show build and runtime information", Args: cobra.NoArgs,
@@ -134,6 +135,11 @@ func Execute(ctx context.Context, args []string, out, errout io.Writer) int {
 	var invalid configError
 	if errors.As(err, &invalid) {
 		logger.Error("configuration is invalid", "code", "CONFIG_INVALID")
+		return 2
+	}
+	var invalidBrand brandError
+	if errors.As(err, &invalidBrand) {
+		logger.Error("brand package validation failed", "code", invalidBrand.code)
 		return 2
 	}
 	var collectErr collectionError

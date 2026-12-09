@@ -39,3 +39,4 @@ See [workspaces](docs/workspaces.md) for local storage, recovery and platform li
 See [repository discovery](docs/repositories.md) for selection and dry-run behavior.
 See [issue collection](docs/issues.md) for authentication, completeness, snapshots and privacy defaults.
 See [component discovery](docs/component-discovery.md) for report component contracts and current renderer limitations.
+See [brand validation](docs/brand-validation.md) for local package checks and limitations.
