@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reportgen.invalid/schema/pull-requests-dataset-v2.json",
+  "title": "ReportGen pull request dataset v2 (partial)",
+  "type": "object", "additionalProperties": false,
+  "required": ["schema_version", "dataset", "source", "workspace_id", "snapshot_id", "repository", "observed_at", "status", "items", "returned", "has_more"],
+  "properties": {
+    "schema_version": {"const": 2}, "dataset": {"const": "pull_requests"},
+    "source": {"type": "object", "additionalProperties": false, "required": ["provider", "host"], "properties": {"provider": {"const": "github"}, "host": {"type": "string", "minLength": 1, "maxLength": 253}}},
+    "workspace_id": {"type": "string", "pattern": "^[a-f0-9]{32}$"}, "snapshot_id": {"type": "string", "pattern": "^[a-f0-9]{32}$"},
+    "repository": {"type": "object", "additionalProperties": false, "required": ["id", "name", "owner"], "properties": {"id": {"$ref": "#/$defs/numeric_id"}, "name": {"type": "string"}, "owner": {"type": "string"}}},
+    "observed_at": {"type": "string", "format": "date-time"}, "status": {"const": "partial"}, "returned": {"type": "integer", "minimum": 0, "maximum": 500}, "has_more": {"type": "boolean"},
+    "items": {"type": "array", "maxItems": 500, "items": {"$ref": "#/$defs/pull_request"}}
+  },
+  "$defs": {
+    "numeric_id": {"type": "string", "pattern": "^[1-9][0-9]{0,18}$"},
+    "node_id": {"type": "string", "pattern": "^node:[A-Za-z0-9_+=/-]{1,256}$"},
+    "date": {"type": "string", "format": "date-time"}, "nullable_date": {"type": ["string", "null"], "format": "date-time"},
+    "pull_request": {"type": "object", "additionalProperties": false,
+      "required": ["id", "number", "title", "state", "draft", "review_decision", "review_decision_time_status", "base_branch", "head_branch", "created_at", "updated_at", "closed_at", "merged_at", "labels", "assignees", "reviews", "review_requests", "review_request_events", "review_request_history_status", "review_dismissal_events", "review_dismissal_history_status", "closing_issues", "closing_issues_status", "out_of_scope_closing_issues"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^pr:[A-Za-z0-9_+=/-]{1,256}$"}, "number": {"type": "integer", "minimum": 1}, "title": {"type": "string"}, "state": {"enum": ["open", "closed", "merged"]}, "draft": {"type": "boolean"},
+        "review_decision": {"enum": [null, "APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED"]}, "review_decision_time_status": {"const": "not_collected"}, "base_branch": {"type": "string"}, "head_branch": {"type": "string"},
+        "created_at": {"$ref": "#/$defs/date"}, "updated_at": {"$ref": "#/$defs/date"}, "closed_at": {"$ref": "#/$defs/nullable_date"}, "merged_at": {"$ref": "#/$defs/nullable_date"},
+        "labels": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["id", "name", "color"], "properties": {"id": {"$ref": "#/$defs/node_id"}, "name": {"type": "string"}, "color": {"type": "string"}}}},
+        "assignees": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["id", "login"], "properties": {"id": {"$ref": "#/$defs/numeric_id"}, "login": {"type": "string"}}}},
+        "reviews": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["id", "state", "created_at", "submitted_at", "author"], "properties": {
+          "id": {"type": "string", "pattern": "^review:[A-Za-z0-9_+=/-]{1,256}$"}, "state": {"enum": ["PENDING", "COMMENTED", "APPROVED", "CHANGES_REQUESTED", "DISMISSED"]}, "created_at": {"$ref": "#/$defs/date"}, "submitted_at": {"$ref": "#/$defs/nullable_date"},
+          "author": {"oneOf": [{"type": "null"}, {"type": "object", "additionalProperties": false, "required": ["type", "login"], "properties": {"type": {"type": "string"}, "login": {"type": "string"}}}]}
+        }}},
+        "review_requests": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["id", "reviewer", "requested_at", "time_status"], "properties": {
+          "id": {"type": "string", "pattern": "^request:[A-Za-z0-9_+=/-]{1,256}$"}, "requested_at": {"type": "null"}, "time_status": {"const": "not_collected"},
+          "reviewer": {"oneOf": [{"type": "null"}, {"type": "object", "additionalProperties": false, "required": ["id", "type", "name"], "properties": {"id": {"$ref": "#/$defs/node_id"}, "type": {"type": "string"}, "name": {"type": "string"}}}]}
+        }}},
+        "review_dismissal_history_status": {"enum": ["collected", "not_collected"]},
+        "review_dismissal_events": {"type": "array", "maxItems": 10000, "items": {"type": "object", "additionalProperties": false, "required": ["id", "created_at", "previous_review_state", "review_id"], "properties": {
+          "id": {"type": "string", "pattern": "^dismissal-event:[A-Za-z0-9_+=/-]{1,256}$"}, "created_at": {"$ref": "#/$defs/date"}, "previous_review_state": {"enum": ["PENDING", "COMMENTED", "APPROVED", "CHANGES_REQUESTED", "DISMISSED"]}, "review_id": {"type": ["string", "null"], "pattern": "^review:[A-Za-z0-9_+=/-]{1,256}$"}
+        }}},
+        "review_request_history_status": {"enum": ["collected", "not_collected"]},
+        "review_request_events": {"type": "array", "maxItems": 10000, "items": {"type": "object", "additionalProperties": false, "required": ["id", "action", "created_at", "reviewer"], "properties": {
+          "id": {"type": "string", "pattern": "^request-event:[A-Za-z0-9_+=/-]{1,256}$"}, "action": {"enum": ["requested", "removed"]}, "created_at": {"$ref": "#/$defs/date"},
+          "reviewer": {"oneOf": [{"type": "null"}, {"type": "object", "additionalProperties": false, "required": ["id", "type", "name"], "properties": {"id": {"$ref": "#/$defs/node_id"}, "type": {"type": "string"}, "name": {"type": "string"}}}]}
+        }}},
+        "closing_issues": {"type": "array", "maxItems": 0}, "closing_issues_status": {"const": "not_collected"}, "out_of_scope_closing_issues": {"type": "null"}
+      }
+    }
+  }
+}
