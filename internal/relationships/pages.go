@@ -8,8 +8,9 @@ import (
 )
 
 // Page is one already scope-verified page returned by a relationship source.
-// An empty Next denotes the final page. Unsupported capabilities contain no
-// observations and no continuation.
+// Complete marks the final page; MissingTargets independently records whether
+// identities on that page were unavailable. Unsupported capabilities contain
+// no observations and no continuation.
 type Page struct {
 	Source     Reference
 	Kind       Kind
@@ -17,6 +18,9 @@ type Page struct {
 	Targets    []Reference
 	Next       string
 	Complete   bool
+	// MissingTargets indicates targets that could not be resolved from already
+	// retained identities; their IDs are not included in this page.
+	MissingTargets bool
 }
 
 // PageSource must authenticate and verify its source scope on every request.
@@ -40,6 +44,7 @@ func CollectPages(ctx context.Context, source PageSource, ref Reference, kind Ki
 	observed := []Observation{}
 	repositories := map[string]string{ref.IssueID: ref.RepositoryID}
 	var parent *Reference
+	missingTargets := false
 	cursor := ""
 	for pageNumber := 0; pageNumber < maxPages; pageNumber++ {
 		if err := ctx.Err(); err != nil {
@@ -56,7 +61,7 @@ func CollectPages(ctx context.Context, source PageSource, ref Reference, kind Ki
 			return nil, Coverage{}, ErrInvalid
 		}
 		if page.Capability != "supported" {
-			if pageNumber != 0 || len(page.Targets) != 0 || page.Next != "" || page.Complete {
+			if pageNumber != 0 || len(page.Targets) != 0 || page.Next != "" || page.Complete || page.MissingTargets {
 				return nil, Coverage{}, ErrInvalid
 			}
 			if err := ctx.Err(); err != nil {
@@ -67,6 +72,7 @@ func CollectPages(ctx context.Context, source PageSource, ref Reference, kind Ki
 		if page.Targets == nil {
 			return nil, Coverage{}, ErrInvalid
 		}
+		missingTargets = missingTargets || page.MissingTargets
 		if len(page.Targets) > maxObservations-len(observed) {
 			return nil, Coverage{}, ErrInvalid
 		}
@@ -97,7 +103,7 @@ func CollectPages(ctx context.Context, source PageSource, ref Reference, kind Ki
 			if err := ctx.Err(); err != nil {
 				return nil, Coverage{}, err
 			}
-			return observed, Coverage{ref, kind, "supported", true}, nil
+			return observed, Coverage{ref, kind, "supported", !missingTargets}, nil
 		}
 		if page.Next == "" {
 			return nil, Coverage{}, ErrInvalid

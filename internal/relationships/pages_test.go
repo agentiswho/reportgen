@@ -30,7 +30,7 @@ func (s canceledErrorSource) RelationshipPage(context.Context, Reference, Kind, 
 
 func TestCollectPagesCancellationDiscardsPageEvidence(t *testing.T) {
 	a, b, c := Reference{"1", "10"}, Reference{"1", "20"}, Reference{"1", "30"}
-	source := &pageFixture{pages: map[string]Page{"": {a, Child, "supported", []Reference{b, c}, "", true}}}
+	source := &pageFixture{pages: map[string]Page{"": {a, Child, "supported", []Reference{b, c}, "", true, false}}}
 	ctx := &cancelDuringPage{Context: context.Background()}
 	observed, coverage, err := CollectPages(ctx, source, a, Child)
 	if !errors.Is(err, context.Canceled) || observed != nil || !reflect.DeepEqual(coverage, Coverage{}) {
@@ -65,7 +65,7 @@ func (s *pageFixture) RelationshipPage(_ context.Context, _ Reference, _ Kind, c
 
 func TestCollectPagesConsumesAllPages(t *testing.T) {
 	a, b, c := Reference{"1", "10"}, Reference{"1", "20"}, Reference{"2", "30"}
-	s := &pageFixture{pages: map[string]Page{"": {a, Child, "supported", []Reference{b}, "cursor", false}, "cursor": {a, Child, "supported", []Reference{c}, "", true}}}
+	s := &pageFixture{pages: map[string]Page{"": {a, Child, "supported", []Reference{b}, "cursor", false, false}, "cursor": {a, Child, "supported", []Reference{c}, "", true, false}}}
 	observed, coverage, err := CollectPages(context.Background(), s, a, Child)
 	if err != nil || len(observed) != 2 || observed[0].Target != b || observed[1].Target != c || !coverage.Complete || len(s.calls) != 2 {
 		t.Fatalf("got %#v %#v %v", observed, coverage, err)
@@ -74,7 +74,7 @@ func TestCollectPagesConsumesAllPages(t *testing.T) {
 
 func TestCollectPagesUnavailableIsNotComplete(t *testing.T) {
 	a := Reference{"1", "10"}
-	s := &pageFixture{pages: map[string]Page{"": {a, Parent, "permission_denied", nil, "", false}}}
+	s := &pageFixture{pages: map[string]Page{"": {a, Parent, "permission_denied", nil, "", false, false}}}
 	observed, coverage, err := CollectPages(context.Background(), s, a, Parent)
 	if err != nil || len(observed) != 0 || coverage.Capability != "permission_denied" || coverage.Complete {
 		t.Fatalf("got %#v %#v %v", observed, coverage, err)
@@ -84,12 +84,12 @@ func TestCollectPagesUnavailableIsNotComplete(t *testing.T) {
 func TestCollectPagesRejectsCyclesAndMismatches(t *testing.T) {
 	a, b := Reference{"1", "10"}, Reference{"1", "20"}
 	for name, pages := range map[string]map[string]Page{
-		"cycle":                     {"": {a, Child, "supported", []Reference{}, "x", false}, "x": {a, Child, "supported", []Reference{b}, "x", false}},
-		"wrong source":              {"": {b, Child, "supported", nil, "", true}},
-		"unsupported with items":    {"": {a, Child, "unsupported", []Reference{b}, "", false}},
-		"invalid cursor":            {"": {a, Child, "supported", []Reference{}, "\n", false}},
-		"missing terminal evidence": {"": {a, Child, "supported", []Reference{}, "", false}},
-		"missing targets":           {"": {a, Child, "supported", nil, "", true}},
+		"cycle":                     {"": {a, Child, "supported", []Reference{}, "x", false, false}, "x": {a, Child, "supported", []Reference{b}, "x", false, false}},
+		"wrong source":              {"": {b, Child, "supported", nil, "", true, false}},
+		"unsupported with items":    {"": {a, Child, "unsupported", []Reference{b}, "", false, false}},
+		"invalid cursor":            {"": {a, Child, "supported", []Reference{}, "\n", false, false}},
+		"missing terminal evidence": {"": {a, Child, "supported", []Reference{}, "", false, false}},
+		"missing targets":           {"": {a, Child, "supported", nil, "", true, false}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, _, err := CollectPages(context.Background(), &pageFixture{pages: pages}, a, Child); err != ErrInvalid {
@@ -119,8 +119,8 @@ func TestCollectPagesRejectsConflictingTargetsAcrossPages(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := &pageFixture{pages: map[string]Page{
-				"":     {a, tc.kind, "supported", []Reference{b}, "next", false},
-				"next": {a, tc.kind, "supported", []Reference{tc.second}, "", true},
+				"":     {a, tc.kind, "supported", []Reference{b}, "next", false, false},
+				"next": {a, tc.kind, "supported", []Reference{tc.second}, "", true, false},
 			}}
 			if _, coverage, err := CollectPages(context.Background(), s, a, tc.kind); err != ErrInvalid || coverage.Complete {
 				t.Fatalf("got %#v, %v", coverage, err)
