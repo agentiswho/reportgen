@@ -78,7 +78,7 @@ func main(){
 		t.Fatalf("collect failed: %d %s", code, errout.String())
 	}
 	var receipt workspace.ProjectCollectionInfo
-	if err := json.Unmarshal(out.Bytes(), &receipt); err != nil || receipt.Status != "partial" || receipt.SnapshotID == "" || receipt.Reused {
+	if err := json.Unmarshal(out.Bytes(), &receipt); err != nil || receipt.Status != "partial" || receipt.ObservationConsistency != "non_atomic" || receipt.SnapshotID == "" || receipt.Reused {
 		t.Fatal("partial receipt invalid", err)
 	}
 	out.Reset()
@@ -87,13 +87,13 @@ func main(){
 		t.Fatalf("repeat failed: %d %s", code, errout.String())
 	}
 	var repeat workspace.ProjectCollectionInfo
-	if err := json.Unmarshal(out.Bytes(), &repeat); err != nil || !repeat.Reused || repeat.SnapshotID != receipt.SnapshotID || repeat.Status != "partial" {
+	if err := json.Unmarshal(out.Bytes(), &repeat); err != nil || !repeat.Reused || repeat.SnapshotID != receipt.SnapshotID || repeat.Status != "partial" || repeat.ObservationConsistency != "non_atomic" {
 		t.Fatal("schema not retained", err)
 	}
 	args[12] = "text"
 	out.Reset()
 	errout.Reset()
-	if code := Execute(ctx, args, &out, &errout); code != 7 || !bytes.Contains(out.Bytes(), []byte(`"status": "partial"`)) {
+	if code := Execute(ctx, args, &out, &errout); code != 7 || !bytes.Contains(out.Bytes(), []byte(`"status": "partial"`)) || !bytes.Contains(out.Bytes(), []byte(`"observation_consistency": "non_atomic"`)) {
 		t.Fatal("text partial was not reported", code)
 	}
 	args[10] = "8"
@@ -104,7 +104,7 @@ func main(){
 		t.Fatalf("complete collect failed: %d %s", code, errout.String())
 	}
 	var complete workspace.ProjectCollectionInfo
-	if err := json.Unmarshal(out.Bytes(), &complete); err != nil || complete.Status != "complete" || complete.SnapshotID == "" {
+	if err := json.Unmarshal(out.Bytes(), &complete); err != nil || complete.Status != "complete" || complete.ObservationConsistency != "non_atomic" || complete.SnapshotID == "" {
 		t.Fatal("complete receipt invalid", err)
 	}
 }

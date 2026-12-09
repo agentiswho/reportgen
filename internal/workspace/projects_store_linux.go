@@ -93,7 +93,11 @@ func SaveProjectSchema(ctx context.Context, opts Options, selected projects.Scop
 	if err = tx.Commit(); err != nil {
 		return ProjectCollectionInfo{}, sqliteError(err)
 	}
-	return ProjectCollectionInfo{SnapshotID: snapshot, Reused: reused, Status: canonical.Status}, nil
+	consistency := canonical.ObservationConsistency
+	if consistency == "" {
+		consistency = "unknown"
+	}
+	return ProjectCollectionInfo{SnapshotID: snapshot, Reused: reused, Status: canonical.Status, ObservationConsistency: consistency}, nil
 }
 
 // ProjectCollectionSettings checks the configured source before a GitHub call.

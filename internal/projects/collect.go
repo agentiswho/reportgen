@@ -49,6 +49,9 @@ type IterationConfig struct {
 	StartDay   int         `json:"start_day"`
 	Iterations []Iteration `json:"iterations"`
 }
+
+const ObservationNonAtomic = "non_atomic"
+
 type Field struct {
 	ID            string           `json:"id"`
 	Name          string           `json:"name"`
@@ -77,6 +80,9 @@ type Snapshot struct {
 	// host actually returned; type-specific definitions remain unavailable.
 	UnsupportedFields []Field `json:"unsupported_fields,omitempty"`
 	Status            string  `json:"status"`
+	// ObservationConsistency describes the source read, not field-type support.
+	// Empty is retained for legacy snapshots where the evidence is unavailable.
+	ObservationConsistency string `json:"observation_consistency,omitempty"`
 }
 type Error struct{ Code string }
 
@@ -265,7 +271,7 @@ func Collect(ctx context.Context, source Source, scope Scope, principal string) 
 	if err != nil || n == 0 || strconv.FormatUint(n, 10) != principal {
 		return Snapshot{}, fail("SOURCE_PRINCIPAL_MISMATCH")
 	}
-	result := Snapshot{Fields: []Field{}, UnsupportedFieldTypes: []string{}, Status: "complete"}
+	result := Snapshot{Fields: []Field{}, UnsupportedFieldTypes: []string{}, Status: "complete", ObservationConsistency: ObservationNonAtomic}
 	seenIDs := map[string]bool{}
 	seenCursors := map[string]bool{}
 	after := ""

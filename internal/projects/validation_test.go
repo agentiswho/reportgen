@@ -1,11 +1,39 @@
 package projects
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/agentiswho/reportgen/internal/github"
 )
+
+func TestNormalizeObservationConsistency(t *testing.T) {
+	scope := Scope{Host: "github.com", Owner: "example", OwnerType: "user", Number: 7}
+	snapshot, err := Collect(context.Background(), &fakeSource{pages: []github.Response{page("user", "example", "100", "projectA", "[]", false, "")}}, scope, "100")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"", "unknown", ObservationNonAtomic} {
+		snapshot.ObservationConsistency = value
+		got, err := Normalize(snapshot, scope)
+		if err != nil || got.ObservationConsistency != value {
+			t.Fatalf("consistency %q lost: %v", value, err)
+		}
+		encoded, err := json.Marshal(got)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if value == "" && bytes.Contains(encoded, []byte("observation_consistency")) {
+			t.Fatal("legacy snapshot changed shape")
+		}
+	}
+	snapshot.ObservationConsistency = "atomic"
+	if _, err := Normalize(snapshot, scope); err == nil {
+		t.Fatal("unsubstantiated atomic observation accepted")
+	}
+}
 
 func TestNormalizeRejectsScopeAndContradictoryIterations(t *testing.T) {
 	f := &fakeSource{pages: []github.Response{page("user", "example", "100", "projectA", "["+iterationField+"]", false, "")}}

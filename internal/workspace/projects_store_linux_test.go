@@ -70,6 +70,45 @@ func TestProjectSchemaPersistsImmutableObservations(t *testing.T) {
 	}
 }
 
+func TestProjectSchemaRetainsObservationConsistency(t *testing.T) {
+	cleanConfigEnvironment(t)
+	ctx := context.Background()
+	dir := privateDir(t)
+	if _, err := Initialize(ctx, Options{Path: dir, Owner: "example", OwnerType: "user", Projects: []int{7}}); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{Path: dir, Principal: &Principal{Host: "github.com", ID: "100"}}
+	scope, snapshot := projectFixture()
+	legacy, err := SaveProjectSchema(ctx, opts, scope, snapshot, time.Now())
+	if err != nil || legacy.ObservationConsistency != "unknown" {
+		t.Fatal("legacy consistency was not unknown", err)
+	}
+	snapshot.ObservationConsistency = projects.ObservationNonAtomic
+	current, err := SaveProjectSchema(ctx, opts, scope, snapshot, time.Now())
+	if err != nil || current.ObservationConsistency != projects.ObservationNonAtomic || current.SnapshotID == legacy.SnapshotID {
+		t.Fatal("new evidence was not retained separately", err)
+	}
+	repeat, err := SaveProjectSchema(ctx, opts, scope, snapshot, time.Now())
+	if err != nil || !repeat.Reused || repeat.SnapshotID != current.SnapshotID {
+		t.Fatal("identical evidence not reused", err)
+	}
+	store, err := openIssueStore(ctx, opts, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	for _, item := range []struct{ id, consistency string }{{legacy.SnapshotID, ""}, {current.SnapshotID, projects.ObservationNonAtomic}} {
+		var raw []byte
+		if err = store.db.db.QueryRowContext(ctx, "SELECT content_json FROM project_snapshots WHERE id=?", item.id).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var retained projects.Snapshot
+		if err = json.Unmarshal(raw, &retained); err != nil || retained.ObservationConsistency != item.consistency {
+			t.Fatal("stored observation consistency changed", err)
+		}
+	}
+}
+
 func TestProjectSchemaRetainsUnknownScalarField(t *testing.T) {
 	cleanConfigEnvironment(t)
 	ctx := context.Background()

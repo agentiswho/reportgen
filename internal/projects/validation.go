@@ -28,6 +28,9 @@ func Normalize(input Snapshot, scope Scope) (Snapshot, error) {
 	if len(input.UnsupportedFieldTypes) == 0 && input.Status != "complete" || len(input.UnsupportedFieldTypes) > 0 && input.Status != "partial" {
 		return Snapshot{}, fail("SOURCE_INCONSISTENT")
 	}
+	if input.ObservationConsistency != "" && input.ObservationConsistency != "unknown" && input.ObservationConsistency != ObservationNonAtomic {
+		return Snapshot{}, fail("SOURCE_INVALID")
+	}
 	for _, typ := range input.UnsupportedFieldTypes {
 		if !textOK(typ, 100, false) {
 			return Snapshot{}, fail("SOURCE_INVALID")

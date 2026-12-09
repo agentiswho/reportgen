@@ -1,7 +1,9 @@
 package projects
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -270,5 +272,17 @@ func TestCollectRejectsInvalidUnicodeWithoutReplacingIt(t *testing.T) {
 	got, err := Collect(context.Background(), &fakeSource{pages: []github.Response{page("user", "example", "100", "projectA", "["+node+"]", false, "")}}, scope, "100")
 	if err != nil || got.Fields[0].Name != "😀" {
 		t.Fatal("valid unicode rejected", err)
+	}
+}
+
+func TestCollectionReportsNonAtomicObservation(t *testing.T) {
+	f := &fakeSource{pages: []github.Response{page("user", "example", "100", "projectA", "[]", false, "")}}
+	got, err := Collect(context.Background(), f, Scope{Host: "github.com", Owner: "example", OwnerType: "user", Number: 7}, "100")
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(got)
+	if err != nil || !bytes.Contains(encoded, []byte(`"observation_consistency":"non_atomic"`)) {
+		t.Fatal("collection did not disclose non-atomic observation")
 	}
 }
