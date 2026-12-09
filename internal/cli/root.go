@@ -136,6 +136,11 @@ func Execute(ctx context.Context, args []string, out, errout io.Writer) int {
 		logger.Error("configuration is invalid", "code", "CONFIG_INVALID")
 		return 2
 	}
+	var partialErr partialCollectionError
+	if errors.As(err, &partialErr) {
+		logger.Warn("collection is partial", "code", "SOURCE_PARTIAL")
+		return 7
+	}
 	var collectErr collectionError
 	if errors.As(err, &collectErr) {
 		logger.Error("issue collection failed", "code", collectErr.code)

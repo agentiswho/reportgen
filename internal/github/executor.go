@@ -140,7 +140,7 @@ func New(c Config) (*Client, error) {
 	}
 	seen := map[int]bool{}
 	for _, number := range c.Projects {
-		if number <= 0 || seen[number] {
+		if number <= 0 || int64(number) > 2147483647 || seen[number] {
 			return nil, &Error{Code: "GH_SCOPE_INVALID"}
 		}
 		seen[number] = true
@@ -514,14 +514,14 @@ func parseResponse(execResult execution, graphql bool) (Response, error) {
 		for _, problem := range envelope.Errors {
 			kind := "UNKNOWN"
 			switch problem.Type {
-			case "FORBIDDEN", "NOT_FOUND", "RATE_LIMITED", "UNPROCESSABLE":
+			case "FORBIDDEN", "INSUFFICIENT_SCOPES", "NOT_FOUND", "RATE_LIMITED", "UNPROCESSABLE":
 				kind = problem.Type
 			}
 			if problem.Extensions.Code == "undefinedField" && problem.Extensions.TypeName == "Issue" && problem.Extensions.FieldName == "issueType" {
 				kind = "ISSUE_TYPE_UNSUPPORTED"
 			}
 			result.GraphQLErrors = append(result.GraphQLErrors, GraphQLError{Type: kind, Path: safeGraphQLPath(problem.Path)})
-			if kind == "FORBIDDEN" {
+			if kind == "FORBIDDEN" || kind == "INSUFFICIENT_SCOPES" {
 				result.Capability = PermissionDenied
 			}
 			if kind == "RATE_LIMITED" {
@@ -535,7 +535,7 @@ func parseResponse(execResult execution, graphql bool) (Response, error) {
 			}
 			for _, problem := range result.GraphQLErrors {
 				switch problem.Type {
-				case "FORBIDDEN":
+				case "FORBIDDEN", "INSUFFICIENT_SCOPES":
 					result.Capability = PermissionDenied
 					return result, &Error{Code: "GH_PERMISSION_DENIED"}
 				case "RATE_LIMITED":

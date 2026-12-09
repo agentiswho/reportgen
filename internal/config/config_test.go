@@ -2,11 +2,38 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestProjectNumbersFitGraphQLInt(t *testing.T) {
+	const max = 2147483647
+	tooLarge := "schema_version: 1\nsource:\n  owner: {type: organization, login: example}\n  projects: [{owner: example, owner_type: organization, number: 2147483648}]\n"
+	if result := Load(Options{WorkspacePath: fixture(t, tooLarge), WorkspaceRequired: true}); result.Valid {
+		t.Fatal("oversized source project accepted without other references")
+	}
+	for _, tc := range []struct {
+		name                      string
+		source, context, override int64
+		valid                     bool
+	}{
+		{"maximum", max, max, max, true},
+		{"source overflow", max + 1, max + 1, max + 1, false},
+		{"context overflow", max, max + 1, max, false},
+		{"override overflow", max, max, max + 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text := fmt.Sprintf("schema_version: 1\nsource:\n  owner: {type: organization, login: example}\n  projects: [{owner: example, owner_type: organization, number: %d}]\nproject_contexts: [{id: context, project_numbers: [%d]}]\nmapping:\n  project_overrides: [{owner: example, number: %d, fields: {}}]\n", tc.source, tc.context, tc.override)
+			result := Load(Options{WorkspacePath: fixture(t, text), WorkspaceRequired: true})
+			if result.Valid != tc.valid {
+				t.Fatal("unexpected validation result", result.Diagnostics)
+			}
+		})
+	}
+}
 
 func fixture(t *testing.T, text string) string {
 	t.Helper()
