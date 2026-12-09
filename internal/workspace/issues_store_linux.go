@@ -23,6 +23,7 @@ type issueStore struct {
 	id                     string
 	bodyAllowed            bool
 	typeFallback           map[string]string
+	mappingConfig          map[string]any
 	observed               *string
 }
 
@@ -66,6 +67,7 @@ func openIssueStoreMode(ctx context.Context, opts Options, write, allowRecovery 
 	if e != nil {
 		return nil, e
 	}
+	s.mappingConfig = config.Config
 	var timeout time.Duration
 	s.scope, timeout, e = makeScope(config.Config)
 	if e != nil {

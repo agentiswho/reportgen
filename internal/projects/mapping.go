@@ -16,13 +16,27 @@ type Mapping struct {
 	Status       string  `json:"status"`
 }
 
+type Selector struct {
+	Kind  string `json:"kind"`
+	Value string `json:"value"`
+}
+
+// Selectors captures only the effective per-Project field selectors.
+func Selectors(settings map[string]any, owner string, number int) map[string]Selector {
+	result := map[string]Selector{}
+	for _, name := range []string{"status", "priority", "story_points", "estimated_hours", "allocated_hours", "actual_hours", "remaining_hours", "start_date", "target_date", "actual_start", "actual_end", "iteration", "progress"} {
+		kind, value, ok := config.FieldSelector(settings, owner, number, name)
+		if ok {
+			result[name] = Selector{Kind: kind, Value: value}
+		}
+	}
+	return result
+}
+
 func ResolveMappings(settings map[string]any, project Snapshot) map[string]Mapping {
 	result := map[string]Mapping{}
-	for _, name := range []string{"status", "priority", "story_points", "estimated_hours", "allocated_hours", "actual_hours", "remaining_hours", "start_date", "target_date", "actual_start", "actual_end", "iteration", "progress"} {
-		kind, value, ok := config.FieldSelector(settings, project.Owner, project.Number, name)
-		if !ok {
-			continue
-		}
+	for name, selector := range Selectors(settings, project.Owner, project.Number) {
+		kind, value := selector.Kind, selector.Value
 		result[name] = Mapping{SelectorKind: kind, Selector: value, Status: "unresolved"}
 		if kind == "name" && project.Status != "complete" {
 			mapping := result[name]

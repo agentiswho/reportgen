@@ -19,6 +19,16 @@ import (
 // explicitly configured project. The caller must collect it through the trusted
 // GitHub adapter with the same verified source principal.
 func SaveProjectSchema(ctx context.Context, opts Options, selected projects.Scope, source projects.Snapshot, observedAt time.Time) (ProjectCollectionInfo, error) {
+	return saveProjectSchema(ctx, opts, selected, source, observedAt, nil)
+}
+
+// SaveProjectSchemaWithMappings binds the effective selectors used for this
+// observation to the schema without changing the source snapshot identity.
+func SaveProjectSchemaWithMappings(ctx context.Context, opts Options, settings ProjectSettings, source projects.Snapshot, observedAt time.Time) (ProjectCollectionInfo, error) {
+	return saveProjectSchema(ctx, opts, settings.Scope, source, observedAt, &settings)
+}
+
+func saveProjectSchema(ctx context.Context, opts Options, selected projects.Scope, source projects.Snapshot, observedAt time.Time, settings *ProjectSettings) (ProjectCollectionInfo, error) {
 	if observedAt.IsZero() {
 		return ProjectCollectionInfo{}, failure("SOURCE_INVALID")
 	}
@@ -27,6 +37,16 @@ func SaveProjectSchema(ctx context.Context, opts Options, selected projects.Scop
 		return ProjectCollectionInfo{}, err
 	}
 	defer s.close()
+	var selectors, mappings []byte
+	if settings != nil {
+		if settings.WorkspaceID != s.id || settings.selectors == "" {
+			return ProjectCollectionInfo{}, failure("WORKSPACE_CONFIG_CONFLICT")
+		}
+		selectors, err = json.Marshal(projects.Selectors(s.mappingConfig, selected.Owner, selected.Number))
+		if err != nil || string(selectors) != settings.selectors {
+			return ProjectCollectionInfo{}, failure("WORKSPACE_CONFIG_CONFLICT")
+		}
+	}
 	allowed := strings.EqualFold(selected.Host, s.scope.Host)
 	found := false
 	for _, p := range s.scope.Projects {
@@ -41,6 +61,12 @@ func SaveProjectSchema(ctx context.Context, opts Options, selected projects.Scop
 	canonical, err := projects.Normalize(source, selected)
 	if err != nil {
 		return ProjectCollectionInfo{}, failure("SOURCE_INVALID")
+	}
+	if settings != nil {
+		mappings, err = json.Marshal(projects.ResolveMappings(s.mappingConfig, canonical))
+		if err != nil {
+			return ProjectCollectionInfo{}, failure("SOURCE_INVALID")
+		}
 	}
 	encoded, err := json.Marshal(canonical)
 	if err != nil {
@@ -87,8 +113,18 @@ func SaveProjectSchema(ctx context.Context, opts Options, selected projects.Scop
 			return ProjectCollectionInfo{}, sqliteError(err)
 		}
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO project_observations(snapshot_id,observed_at) VALUES(?,?)`, snapshot, stamp); err != nil {
+	observation, err := tx.ExecContext(ctx, `INSERT INTO project_observations(snapshot_id,observed_at) VALUES(?,?)`, snapshot, stamp)
+	if err != nil {
 		return ProjectCollectionInfo{}, sqliteError(err)
+	}
+	if settings != nil {
+		sequence, err := observation.LastInsertId()
+		if err != nil {
+			return ProjectCollectionInfo{}, sqliteError(err)
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO project_observation_mappings(observation_sequence,selectors_json,mappings_json) VALUES(?,?,?)`, sequence, selectors, mappings); err != nil {
+			return ProjectCollectionInfo{}, sqliteError(err)
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return ProjectCollectionInfo{}, sqliteError(err)
@@ -112,7 +148,11 @@ func ProjectCollectionSettings(ctx context.Context, opts Options, owner, ownerTy
 	}
 	for _, p := range s.scope.Projects {
 		if strings.EqualFold(owner, p.Owner) && ownerType == p.OwnerType && strconv.Itoa(number) == p.Number {
-			return ProjectSettings{WorkspaceID: s.id, Scope: projects.Scope{Host: s.scope.Host, Owner: p.Owner, OwnerType: p.OwnerType, Number: number}}, nil
+			selectors, err := json.Marshal(projects.Selectors(s.mappingConfig, p.Owner, number))
+			if err != nil {
+				return ProjectSettings{}, failure("WORKSPACE_CONFIG_CONFLICT")
+			}
+			return ProjectSettings{WorkspaceID: s.id, Scope: projects.Scope{Host: s.scope.Host, Owner: p.Owner, OwnerType: p.OwnerType, Number: number}, selectors: string(selectors)}, nil
 		}
 	}
 	return ProjectSettings{}, failure("WORKSPACE_SCOPE_MISMATCH")

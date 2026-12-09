@@ -6,6 +6,7 @@ import "github.com/agentiswho/reportgen/internal/projects"
 type ProjectSettings struct {
 	WorkspaceID string
 	Scope       projects.Scope
+	selectors   string
 }
 
 // ProjectCollectionInfo reports completeness without presenting a partial schema as complete.

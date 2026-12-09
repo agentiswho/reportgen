@@ -21,3 +21,11 @@ func projectMigration() migration {
 		return nil
 	}}
 }
+
+// Legacy observations have no row and retain unknown mapping provenance.
+func projectMappingMigration() migration {
+	return migration{version: 5, apply: func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `CREATE TABLE project_observation_mappings (observation_sequence INTEGER PRIMARY KEY REFERENCES project_observations(sequence), selectors_json BLOB NOT NULL, mappings_json BLOB NOT NULL)`)
+		return err
+	}}
+}

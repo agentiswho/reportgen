@@ -131,7 +131,7 @@ func collectProject(cmd *cobra.Command, opts workspace.Options, owner, ownerType
 		}
 		return collectionError{githubCode(err)}
 	}
-	result, err := workspace.SaveProjectSchema(cmd.Context(), opts, settings.Scope, snapshot, observed)
+	result, err := workspace.SaveProjectSchemaWithMappings(cmd.Context(), opts, settings, snapshot, observed)
 	if err != nil {
 		return workspaceError{err}
 	}
